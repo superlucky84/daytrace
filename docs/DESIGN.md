@@ -70,8 +70,8 @@
 ### 3.2 에이전트 3대장 네이티브 로그 어댑터
 - `wmux` 관제탑 가입 여부와 무관하게 각 도구의 로컬 기본 로그를 직접 읽는다:
   - **Claude Code**: `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`
-  - **Codex CLI**: `~/.codex/sessions/YYYY/MM/DD/*.jsonl`
-  - **Antigravity**: 로컬 `transcript.jsonl` 경로 (환경별 경로 탐지 어댑터)
+  - **Codex CLI**: `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<thread-id>.jsonl` (기본 `~/.codex`)
+  - **Antigravity**: `$ANTIGRAVITY_APP_DATA_DIR`, `~/.gemini/antigravity-cli/brain/<cid>/.system_generated/logs/transcript.jsonl` (로컬 CLI), `~/.gemini/jetski/brain/<cid>/.system_generated/logs/transcript.jsonl` (원격/IDE)
 - **증분 커서**: 로컬 SQLite `scan_cursors(file_path, inode, byte_offset, mtime)` 테이블에 마지막 읽은 위치를 저장해 매 스캔 시 추가된 바이트만 읽는다.
 - **노이즈 정제(Distiller)**: 파일 전체 본문 덤프, 대용량 stdout, base64 이미지, 반복 시스템 프롬프트를 스트리밍 단계에서 제거하고 사용자 요청·핵심 응답·도구 호출 메타(경로/명령/결과 코드)만 추려 Tier 2 `.json.gz`로 압축한다.
 - **`wmux` 선택적 보강**: `wmux` 로컬 DB가 존재하는 머신에서만 세션 ID/pane 매핑을 읽기 전용으로 조회해 `wmux_tower`·협업 세션 묶음 힌트를 덧붙인다.
@@ -79,9 +79,11 @@
 ## 4. 검색 성능 및 AI 다면 파이프라인
 
 ### 4.1 2단계 검색 (장기 누적 `O(1)` 보장)
-1. **1단계 — 로컬 SQLite FTS5 (`tokenize='trigram'`) + 시간 감쇠 (~10ms)**
-   - `Workstream` 제목·요약·태그(한/영)·저장소명·브랜치명·문서 경로를 `trigram` FTS5 테이블에 인덱싱해 한글 조사 변형 및 부분 일치 검색을 지원한다.
-   - 점수식: `BM25(trigram) + recency_decay(last_activity_at)`로 최근 작업에 가산점을 부여하고 상위 **10~20개 후보 카드**(총 2~4KB)를 추출한다.
+1. **1단계 — 로컬 SQLite FTS5 (`tokenize='trigram'`) + 2글자 한글 하이브리드 + 시간 감쇠 (~1~20ms)**
+   - `Workstream` 제목·요약·태그(한/영)·저장소명·브랜치명·문서 경로를 `trigram` FTS5 테이블에 인덱싱해 3글자 이상 한글 조사 변형 및 부분 일치 검색을 지원한다.
+   - FTS5 `trigram`은 3글자 이상 토큰만 매칭하므로(Phase 0 실증 확인), `결제`·`알림`·`토큰` 같은 **2글자 한글 토큰은 `LIKE`/태그 보조 매칭으로 합집합**을 구한 뒤 점수화한다.
+   - 점수식: `BM25(trigram) + short_token_bonus + recency_decay(last_activity_at)`로 최근 작업에 가산점을 부여하고 상위 **10~20개 후보 카드**(총 2~4KB)를 추출한다.
+   - Node 22 내장 `node:sqlite`는 `DQS=0`(작은따옴표 리터럴 필수)을 강제하며 import 시 `stderr`에 `ExperimentalWarning`을 출력할 수 있으므로, `--json` 기계 출력은 `stdout` 순수성을 유지한다.
 2. **2단계 — AI 재추론 및 응답 합성 (선택·고정 입력)**
    - 모호한 자연어 질의(`daytrace recall "저번에 결제 실패할 때 손대던 거"`)에서는 1단계 상위 10~20개 카드만 AI에 전달해 최적 Workstream을 판별하고, 현재 머신의 로컬 경로(`machine_paths`), 브랜치 상태, 문서 위치, 남은 할 일을 구조화해 반환한다.
    - AI 호출이 불가능하거나 `--fast` 플래그를 준 경우 1단계 FTS5 결과를 그대로 반환한다.

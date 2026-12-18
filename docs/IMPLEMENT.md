@@ -1,6 +1,6 @@
 # daytrace — 구현 계획
 
-- 상태: v0.1 계획 확정 (`DC-01`~`DC-14` 결정 완료, 구현 전, 모든 Phase `planned`)
+- 상태: Phase 0 기술 실증 완료 (Phase 1 구현 준비 완료)
 - 갱신일: 2026-12-18
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -11,19 +11,28 @@
 - 계획 단계에서는 `Files:` 블록을 쓰지 않으며, 각 Phase 구현 완료 시 `git status`·`git diff` 결과로 실제 변경 파일을 기록한다.
 - 모든 테스트 픽스처는 합성·재배포 가능한 데이터만 사용하고 실제 회사 코드나 시크릿을 포함하지 않는다.
 
-## Phase 0 — 기술 실증 (Spike): planned
+## Phase 0 — 기술 실증 (Spike): done
 
 Refs: RQ-05, RQ-07, RQ-09, RQ-10, DC-02, DC-03, DC-08, DC-11, DC-12
 
 - **진입 조건**: `REQUIREMENTS.md`·`DESIGN.md`와 결정 체크리스트 `DC-01`~`DC-14`가 확정된 상태.
 - **구현 체크리스트**:
-  - [ ] Node 22 내장 `node:sqlite` + FTS5 `tokenize='trigram'`으로 한글 조사 변형 및 부분 일치 검색 동작과 지연을 실증한다(`DC-08`).
-  - [ ] Claude Code, Codex CLI, Antigravity 세 도구의 로컬 로그 구조 샘플(합성 픽스처)을 기준으로 공통 파싱 계약과 노이즈 제거 비율을 검증한다(`DC-02`).
-  - [ ] 임시 Git 저장소에서 일반 머지·squash 머지·미머지 삭제 직후 `reflog` 및 커밋/PR 대조로 삭제 브랜치 행방이 복원되는지 실증한다(`RQ-03`).
-  - [ ] `gh api` 단건 read/write와 `workstreams.json` SHA 낙관적 잠금 충돌(409) 재시도 동작을 검증한다(`DC-11`, `DC-12`).
-  - [ ] 실증 중 계약 수정이 필요하면 네 문서를 먼저 갱신한다.
-- **기준 검증**: 스파이크 스크립트 실행 로그 및 한글 FTS5·삭제 브랜치·`gh api` 실증 결과 기록.
+  - [x] Node 22 내장 `node:sqlite` + FTS5 `tokenize='trigram'`으로 한글 조사 변형 및 부분 일치 검색 동작과 지연을 실증한다(`DC-08`).
+  - [x] Claude Code, Codex CLI, Antigravity 세 도구의 로컬 로그 구조 샘플(합성 픽스처)을 기준으로 공통 파싱 계약과 노이즈 제거 비율을 검증한다(`DC-02`).
+  - [x] 임시 Git 저장소에서 일반 머지·squash 머지·미머지 삭제 직후 `reflog` 및 커밋/PR 대조로 삭제 브랜치 행방이 복원되는지 실증한다(`RQ-03`).
+  - [x] `gh api` 단건 read/write와 `workstreams.json` SHA 낙관적 잠금 충돌(409) 재시도 동작을 검증한다(`DC-11`, `DC-12`).
+  - [x] 실증 중 확인한 2글자 한글 하이브리드 검색·3대장 실제 경로를 `DESIGN.md`에 반영하고 결과를 [Phase 0 실증 결과](evidence/phase0/RESULTS.md)에 기록했다.
+- **기준 검증**: 4종 스파이크 전부 PASS (Node `v22.23.5`, Git `2.56.1`, `gh 2.103.3` — 400 Workstream/10,000 Event 검색 `0.13~1.13ms`, 3대장 Tier 2 `.json.gz` `99.93~99.97%` 절감 및 시크릿 마스킹, 삭제 브랜치 3유형 복원 + 비침습 확인, `gh api` 실시간 읽기 + 409 재시도 + 403 Outbox 복구).
 - **종료 기준**: 핵심 기술 리스크 4건이 실증되어 Phase 1 착수 시 미확인 전제가 남지 않는다.
+
+Files:
+- `docs/DESIGN.md` (modified)
+- `docs/IMPLEMENT.md` (modified)
+- `docs/evidence/phase0/RESULTS.md` (added)
+- `spikes/phase0/01-sqlite-fts5-korean.mjs` (added)
+- `spikes/phase0/02-agent-parsers-distiller.mjs` (added)
+- `spikes/phase0/03-deleted-branch-recovery.mjs` (added)
+- `spikes/phase0/04-gh-api-optimistic-lock.mjs` (added)
 
 ## Phase 1 — 코어 스키마, 로컬 SQLite FTS5 저장소 및 Append-only 이벤트 엔진: planned
 
@@ -35,7 +44,7 @@ Refs: RQ-01, RQ-10, RQ-14, RQ-15, RQ-16, DC-01, DC-04, DC-06, DC-07, DC-08, M-01
   - [ ] `RepoIdentity`, `MachinePath`, `Event`, `Workstream` 스키마와 결정론적 `event_id` 해시 생성기를 구현한다.
   - [ ] 로컬 SQLite(`node:sqlite`) 초기화, `events` / `workstreams` / `machine_paths` / `scan_cursors` / `outbox` 테이블과 FTS5 `trigram` 인덱스를 구현한다.
   - [ ] 머신별·월별 Append-only JSONL 직렬화·역직렬화 및 멱등 병합(중복 `event_id` 무시) 로직을 구현한다.
-  - [ ] 시간 감쇠(recency decay)가 결합된 1단계 FTS5 검색 엔진과 시크릿 패턴 마스킹(redaction) 유틸리티를 구현한다.
+  - [ ] 시간 감쇠(recency decay)와 2글자 한글 보조 매칭이 결합된 1단계 FTS5 검색 엔진과 시크릿 패턴 마스킹(redaction) 유틸리티를 구현한다.
 - **기준 검증**: 스키마·멱등 병합·FTS5 한글 검색·시크릿 마스킹 단위 테스트 전부 통과.
 - **종료 기준**: 네이티브 빌드 없이 CLI가 실행되고, 합성 이벤트 JSONL을 반복 병합해도 중복 없이 FTS5 검색이 동작한다.
 
@@ -127,8 +136,8 @@ Refs: RQ-01, RQ-02, RQ-03, RQ-04, RQ-05, RQ-06, RQ-07, RQ-08, RQ-09, RQ-10, RQ-1
 
 이 프로젝트의 현재 인계는 이 블록 하나다. 이전 내용은 git 이력에 남는다.
 
-- **현재 상태 (2026-12-18)**: `daytrace` v0.1 4종 DDD 기준 문서(`docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/IMPLEMENT.md`, `docs/MANUAL_TEST_CHECKLIST.md`) 작성 및 결정 체크리스트 `DC-01`~`DC-14` 전체 확정 완료. 코드 구현은 아직 시작하지 않았다.
-- **완료**: GitHub 저장소 `superlucky84/daytrace` 생성 및 로컬 클론, 요구사항(`RQ-01`~`RQ-16`)·설계 및 전체 결정(`DC-01`~`DC-14`) 확정, Phase 0~7 계획 및 수동 검증 기준(`M-01`~`M-14`) 동기화.
-- **다음 단계**: 4종 기준 문서를 커밋·푸시한 뒤 Phase 0(기술 실증 스파이크: `node:sqlite` 한글 FTS5, 3대장 로그 파싱, 삭제 브랜치 복원, `gh api` SHA 충돌 처리)를 시작한다.
+- **현재 상태 (2026-12-18)**: Phase 0 기술 실증 완료. 4종 스파이크(`node:sqlite` 한글 FTS5, 3대장 증분 파싱/Distiller, 삭제 브랜치 복원, `gh api` SHA 409 재시도 + 403 Outbox) 모두 통과하고 실증 발견 사항을 `DESIGN.md`와 `docs/evidence/phase0/RESULTS.md`에 반영했다.
+- **완료**: v0.1 기준 문서 확정(`95313c8`) 및 Phase 0 기술 실증 4종.
+- **다음 단계**: Phase 0 변경 검토 후 Phase 1(코어 스키마, 로컬 SQLite FTS5 저장소, Append-only 이벤트 엔진, CLI 진입점) 구현을 시작한다.
 - **차단 요소**: 없음.
-- **기준 커밋**: `faa78a1` (문서 커밋 전 초기 `main` 기준).
+- **기준 커밋**: `95313c8` (Phase 0 커밋 반영 직전 기준).
