@@ -1,0 +1,134 @@
+# daytrace — 구현 계획
+
+- 상태: v0.1 계획 확정 (`DC-01`~`DC-14` 결정 완료, 구현 전, 모든 Phase `planned`)
+- 갱신일: 2026-12-18
+- 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
+
+## 실행 원칙
+
+- 각 Phase는 진입 조건, 구현 체크리스트, 기준 검증, 종료 기준을 충족해야 완료로 표시한다.
+- 계약이나 데이터 형식이 바뀌면 코드보다 먼저 네 기준 문서를 갱신한다.
+- 계획 단계에서는 `Files:` 블록을 쓰지 않으며, 각 Phase 구현 완료 시 `git status`·`git diff` 결과로 실제 변경 파일을 기록한다.
+- 모든 테스트 픽스처는 합성·재배포 가능한 데이터만 사용하고 실제 회사 코드나 시크릿을 포함하지 않는다.
+
+## Phase 0 — 기술 실증 (Spike): planned
+
+Refs: RQ-05, RQ-07, RQ-09, RQ-10, DC-02, DC-03, DC-08, DC-11, DC-12
+
+- **진입 조건**: `REQUIREMENTS.md`·`DESIGN.md`와 결정 체크리스트 `DC-01`~`DC-14`가 확정된 상태.
+- **구현 체크리스트**:
+  - [ ] Node 22 내장 `node:sqlite` + FTS5 `tokenize='trigram'`으로 한글 조사 변형 및 부분 일치 검색 동작과 지연을 실증한다(`DC-08`).
+  - [ ] Claude Code, Codex CLI, Antigravity 세 도구의 로컬 로그 구조 샘플(합성 픽스처)을 기준으로 공통 파싱 계약과 노이즈 제거 비율을 검증한다(`DC-02`).
+  - [ ] 임시 Git 저장소에서 일반 머지·squash 머지·미머지 삭제 직후 `reflog` 및 커밋/PR 대조로 삭제 브랜치 행방이 복원되는지 실증한다(`RQ-03`).
+  - [ ] `gh api` 단건 read/write와 `workstreams.json` SHA 낙관적 잠금 충돌(409) 재시도 동작을 검증한다(`DC-11`, `DC-12`).
+  - [ ] 실증 중 계약 수정이 필요하면 네 문서를 먼저 갱신한다.
+- **기준 검증**: 스파이크 스크립트 실행 로그 및 한글 FTS5·삭제 브랜치·`gh api` 실증 결과 기록.
+- **종료 기준**: 핵심 기술 리스크 4건이 실증되어 Phase 1 착수 시 미확인 전제가 남지 않는다.
+
+## Phase 1 — 코어 스키마, 로컬 SQLite FTS5 저장소 및 Append-only 이벤트 엔진: planned
+
+Refs: RQ-01, RQ-10, RQ-14, RQ-15, RQ-16, DC-01, DC-04, DC-06, DC-07, DC-08, M-01
+
+- **진입 조건**: Phase 0 종료 (`DC-08` Node 22+ TS 런타임 확정 완료).
+- **구현 체크리스트**:
+  - [ ] 패키지 메타데이터(`package.json`, `bin/daytrace.js`), CLI 명령 라우터(`--version`, `--help`)와 기본 테스트 러너를 구성한다.
+  - [ ] `RepoIdentity`, `MachinePath`, `Event`, `Workstream` 스키마와 결정론적 `event_id` 해시 생성기를 구현한다.
+  - [ ] 로컬 SQLite(`node:sqlite`) 초기화, `events` / `workstreams` / `machine_paths` / `scan_cursors` / `outbox` 테이블과 FTS5 `trigram` 인덱스를 구현한다.
+  - [ ] 머신별·월별 Append-only JSONL 직렬화·역직렬화 및 멱등 병합(중복 `event_id` 무시) 로직을 구현한다.
+  - [ ] 시간 감쇠(recency decay)가 결합된 1단계 FTS5 검색 엔진과 시크릿 패턴 마스킹(redaction) 유틸리티를 구현한다.
+- **기준 검증**: 스키마·멱등 병합·FTS5 한글 검색·시크릿 마스킹 단위 테스트 전부 통과.
+- **종료 기준**: 네이티브 빌드 없이 CLI가 실행되고, 합성 이벤트 JSONL을 반복 병합해도 중복 없이 FTS5 검색이 동작한다.
+
+## Phase 2 — 비침습 Git·`docatlas` 스캐너 및 삭제 브랜치 추적기: planned
+
+Refs: RQ-02, RQ-03, RQ-07, RQ-13, RQ-14, DC-06, DC-10, M-03, M-13
+
+- **진입 조건**: Phase 1 종료 (`DC-10` 회사 프로필 기본값 `summary-only` 확정 완료).
+- **구현 체크리스트**:
+  - [ ] 워크스페이스 루트 탐색 및 보안 프로필(`personal`=`full`, `work`=`summary-only`, 선택 `local-only`) 해석기를 구현한다.
+  - [ ] `git remote` URL 정규화(`repo_id`) 및 머신별 로컬 절대경로(`machine_paths`) 자동 등록 로직을 구현한다.
+  - [ ] 비침습 Git 스캐너(커밋, 활성 브랜치 스냅샷)와 삭제 브랜치 사후 행방 판정기(`merged_deleted` 일반/squash + `gh pr` 선택 보강 + `deleted_unmerged`)를 구현한다.
+  - [ ] 저장소 내 `docatlas` 공유 문서(`docs/*`)와 개인 문서(`.docatlas/private/*`) 경로·수정 시각 탐지 및 Workstream 연결을 구현한다.
+  - [ ] 대상 Git 저장소 파일·`.git/hooks`·설정을 일절 변경하지 않음을 검증하는 비침습 테스트를 추가한다.
+- **기준 검증**: Phase 1 전체 테스트 + Git 스캐너·삭제 브랜치(일반/squash/미머지)·`docatlas` 연결·보안 프로필 단위 테스트 통과.
+- **종료 기준**: 피처 브랜치를 머지 후 삭제한 합성 저장소에서 브랜치 행방과 수정된 문서 경로를 정확히 복원하며 대상 저장소를 수정하지 않는다.
+
+## Phase 3 — 에이전트 3대장 네이티브 로그 파서 및 정제 대화(Tier 2) 추출기: planned
+
+Refs: RQ-02, RQ-05, RQ-06, RQ-08, RQ-10, DC-02, DC-04, M-04, M-05
+
+- **진입 조건**: Phase 2 종료.
+- **구현 체크리스트**:
+  - [ ] byte offset / inode 기반 증분 파일 커서 리더를 구현해 대용량 `.jsonl`에서 새로 추가된 구간만 읽도록 한다.
+  - [ ] Claude Code, Codex CLI, Antigravity 네이티브 로그 어댑터 3종을 각각 구현하고, `cwd`·시각 기준으로 `repo_id`·브랜치에 매핑한다.
+  - [ ] 파일 전체 덤프·대용량 stdout·base64·시스템 프롬프트를 스트리밍 제거하고 시크릿 마스킹을 적용하는 Tier 2 Distiller(`.json.gz`)를 구현한다.
+  - [ ] `wmux` 로컬 DB가 존재할 때만 읽기 전용으로 관제탑 이름·협업 묶음 힌트를 보강하는 선택 어댑터를 구현한다(`wmux` 미설치 시 무오류 통과).
+- **기준 검증**: Phase 1~2 전체 테스트 + 3대장 합성 로그 픽스처 증분 파싱·Distiller 노이즈 제거/압축·`wmux` 유무 테스트 통과.
+- **종료 기준**: `wmux`에 초대하지 않은 3대장 세션이 자동 수집되고, 수 MB 합성 원본 로그가 수~수십 KB의 Tier 2 `.json.gz`로 정제되며 재스캔 시 증분 구간만 읽는다.
+
+## Phase 4 — `gh` Private Repo 원격 동기화, 클라우드 Outbox 및 Cold Archive Lazy Fetch: planned
+
+Refs: RQ-07, RQ-08, RQ-09, RQ-10, RQ-13, RQ-15, DC-03, DC-04, DC-05, DC-11, DC-12, DC-14, M-02, M-07, M-08, M-09, M-10
+
+- **진입 조건**: Phase 3 종료 (`DC-11`·`DC-12`·`DC-14` 확정 완료).
+- **구현 체크리스트**:
+  - [ ] `gh` 로그인 계정 자동 확인, `<user>/daytrace-store` 자동 발견, `daytrace init`(사용자 명시적 동의 후 `gh repo create --private`) 및 `daytrace doctor` 진단을 구현한다.
+  - [ ] 로컬·클라우드 공통 `gh api` 기반 머신별·월별 `events/<machine>/<YYYY-MM>.jsonl` push/pull 및 `workstreams.json` SHA 낙관적 잠금 동기화를 구현한다.
+  - [ ] 보안 프로필(`full` / `summary-only` / `local-only`)에 따라 원격 전송 대상을 필터링하고, 클라우드 환경에서는 Tier 2 `.json.gz`를 기본 업로드하도록 구현한다.
+  - [ ] `daytrace show <id> --transcript` 실행 시 해당 세션의 Tier 2 `.json.gz` 단건만 원격에서 내려받는 Lazy Fetch 및 로컬 캐시를 구현한다.
+  - [ ] `gh` 권한 차단(401/403/404)·네트워크 단절 시 명확한 경고 출력, 로컬 Outbox 보류, 권한 복구 후 `daytrace sync` 멱등 재전송을 구현한다.
+- **기준 검증**: Phase 1~3 전체 테스트 + mock `gh` 전송기 기반 push/pull·동시 갱신 충돌 재시도·권한 차단/Outbox 복구·Lazy Fetch·프로필 유출 차단 테스트 통과.
+- **종료 기준**: 환경변수 추가 없이 `gh` 단일 원본으로 동기화되고, 권한 차단 시 우회 없이 경고·Outbox 보류 후 정상 복구된다.
+
+## Phase 5 — AI 다면 파이프라인, 사용자 명령 및 글로벌 스킬·스케줄러: planned
+
+Refs: RQ-04, RQ-10, RQ-11, RQ-12, DC-07, DC-09, M-06, M-11, M-14
+
+- **진입 조건**: Phase 4 종료 (`DC-09` AI 실행 백엔드 확정 완료).
+- **구현 체크리스트**:
+  - [ ] AI 백엔드 추상화(로컬 3대장 CLI headless 호출 + `--fast` 비-AI 폴백 + 클라우드 에이전트 스킬 체크포인트 주입)를 구현한다.
+  - [ ] 증분 세션 압축기, Workstream 클러스터러, 2단계 Recall(`FTS5 Top-K -> AI 재추론`, 현재 머신 로컬 경로 해석 포함)을 구현한다.
+  - [ ] 사용자 명령(`recent`, `recall`, `show`, `capture`, `checkpoint`, `brief`, `report`)의 사람용 출력 및 `--json` 기계용 출력을 구현한다.
+  - [ ] Claude Code · Codex CLI · Antigravity용 `daytrace` 글로벌 스킬 템플릿과 `daytrace skill install` 명령을 구현한다.
+  - [ ] macOS `launchd` 주기 One-shot 실행 등록/해제 명령을 구현한다.
+- **기준 검증**: Phase 1~4 전체 테스트 + 가짜 AI provider 기반 증분 요약·클러스터링·2단계 Recall(`O(1)` 입력 상한 검증)·브리핑/리포트·글로벌 스킬 설치 테스트 통과.
+- **종료 기준**: 모호한 자연어 질의로 저장소·브랜치(삭제 포함)·문서 경로·요약을 복원할 수 있으며, AI 장애 시에도 `--fast` FTS5 검색으로 정상 응답한다.
+
+## Phase 6 — Test Hardening (성능 · 경계 · 보안 · 장애 복원력 강화): planned
+
+Refs: RQ-03, RQ-08, RQ-09, RQ-10, RQ-13, RQ-14, RQ-15, DC-04, DC-05, DC-06, M-12, M-13
+
+- **진입 조건**: Phase 5 종료.
+- **구현 체크리스트**:
+  - [ ] 대규모 합성 벤치마크(이벤트 10,000건+, Workstream 400건+, 가상 3대장 원본 로그 1GB+)에서 FTS5 한글 검색 지연(<50ms), 증분 스캔 지연, AI 입력 상한(Top-20 카드 이하)을 검증한다.
+  - [ ] 부분 쓰기·깨진 JSONL 라인, 파일 로테이션/inode 변경, 한글·공백 포함 경로, 심볼릭 링크 순환에 대한 경계 테스트를 추가한다.
+  - [ ] `local-only` / `summary-only` 저장소 및 Tier 3 날것 로그·시크릿 패턴이 어떤 동기화 경로로도 원격 페이로드에 포함되지 않음을 회귀 테스트로 고정한다.
+  - [ ] Outbox 누적 중 프로세스 중단·재시작, `workstreams.json` 동시 push 경합, 클라우드 냉기동 시 Tier 2 일괄 미다운로드를 검증한다.
+- **기준 검증**: 전체 단위·경계·보안·성능 회귀 테스트 통과 및 기준 수치 기록.
+- **종료 기준**: 성능·보안·장애 복원력 항목에 알려진 회귀나 미처리 경계 결함이 없다.
+
+## Phase 7 — Integration Test (멀티 머신 · 클라우드 종단 검증 및 패키징): planned
+
+Refs: RQ-01, RQ-02, RQ-03, RQ-04, RQ-05, RQ-06, RQ-07, RQ-08, RQ-09, RQ-10, RQ-11, RQ-12, RQ-13, RQ-14, RQ-15, RQ-16, M-01, M-02, M-03, M-04, M-05, M-06, M-07, M-08, M-09, M-10, M-11, M-12, M-13, M-14
+
+- **진입 조건**: Phase 6 종료.
+- **구현 체크리스트**:
+  - [ ] `npm pack --dry-run` 및 임시 클린 디렉토리 tarball 설치로 패키지 포함 파일과 제로-네이티브 실행을 검증한다.
+  - [ ] 로컬 머신 A(경로 `/tmp/work-a`), 로컬 머신 B(경로 `/tmp/home-b`), 임시 클라우드 VM C(휘발 환경)를 시뮬레이션하는 종단 통합 테스트를 작성·실행한다:
+    - 머신 A에서 브랜치 작업 + `docatlas` 문서 수정 + 머지 후 브랜치 삭제 → 동기화
+    - 클라우드 VM C에서 `recall`로 머신 A 작업 조회 → 새 작업 및 `capture` 후 VM C 로컬 디스크 삭제
+    - 머신 B에서 `sync` 후 머신 A·VM C 작업 모두 `recall` + VM C의 정제 대화 `--transcript` Lazy Fetch 확인
+  - [ ] 글로벌 스킬 설치 후 에이전트 호출 계약(`--json` 출력 파싱, 오류 메시지, 권한 경고)을 종단 검증한다.
+  - [ ] 수동 검증 체크리스트(`M-01`~`M-14`) 중 자동화로 대체할 수 없는 실제 환경 항목의 검증 계획을 정리하고 실행 결과를 기록한다.
+- **기준 검증**: 전체 자동 테스트 스위트(단위 + Hardening + 종단 통합) 및 `npm pack` 클린 설치 테스트 통과.
+- **종료 기준**: 모든 자동 통합 검증이 통과하고, 릴리스 전 수동 검증(`M-01`~`M-14`) 수행 준비가 완료된다.
+
+## 현재 인계
+
+이 프로젝트의 현재 인계는 이 블록 하나다. 이전 내용은 git 이력에 남는다.
+
+- **현재 상태 (2026-12-18)**: `daytrace` v0.1 4종 DDD 기준 문서(`docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/IMPLEMENT.md`, `docs/MANUAL_TEST_CHECKLIST.md`) 작성 및 결정 체크리스트 `DC-01`~`DC-14` 전체 확정 완료. 코드 구현은 아직 시작하지 않았다.
+- **완료**: GitHub 저장소 `superlucky84/daytrace` 생성 및 로컬 클론, 요구사항(`RQ-01`~`RQ-16`)·설계 및 전체 결정(`DC-01`~`DC-14`) 확정, Phase 0~7 계획 및 수동 검증 기준(`M-01`~`M-14`) 동기화.
+- **다음 단계**: 4종 기준 문서를 커밋·푸시한 뒤 Phase 0(기술 실증 스파이크: `node:sqlite` 한글 FTS5, 3대장 로그 파싱, 삭제 브랜치 복원, `gh api` SHA 충돌 처리)를 시작한다.
+- **차단 요소**: 없음.
+- **기준 커밋**: `faa78a1` (문서 커밋 전 초기 `main` 기준).

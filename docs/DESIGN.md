@@ -1,0 +1,206 @@
+# daytrace — 설계 문서
+
+- 상태: v0.1 설계 확정 (`DC-01`~`DC-14` 완료, 구현 전)
+- 갱신일: 2026-12-18
+- 기준 요구사항: [요구사항 문서](REQUIREMENTS.md)
+- 연결 문서: [구현 계획](IMPLEMENT.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
+
+## 1. 아키텍처 개요
+
+`daytrace`는 **데몬 비의존 One-shot CLI**를 코어로 삼아 로컬 머신(회사 맥·집 맥)과 임시 클라우드 VM(Linux)에서 동일한 실행 경로로 동작한다.
+
+```text
+[로컬/클라우드 작업 환경]
+  ├─ Git 저장소들 (브랜치·커밋·reflog·PR)
+  ├─ docatlas 문서 (docs/*, .docatlas/private/*)
+  ├─ 3대장 네이티브 로그 (Claude / Codex / Antigravity)
+  └─ (선택) wmux 메타데이터
+          │
+          ▼  (증분 스캔: byte offset 커서, 비침습 읽기 전용)
+   [daytrace CLI — One-shot Engine]
+     ├─ Collector (Git / docatlas / 3대장 어댑터 / wmux 보강)
+     ├─ Distiller (95% 노이즈 제거 -> Tier 2 정제 대화 .json.gz)
+     ├─ Local Index (SQLite FTS5 trigram + 시간 감쇠, 로컬 캐시)
+     ├─ AI Pipeline (세션 압축 / Workstream 묶기 / 2단계 Recall / 리포트)
+     └─ Sync Engine (gh api <-> <user>/daytrace-store, Outbox 보류)
+          │
+          ├─► 사람용 CLI (`recent`, `recall`, `show`, `brief`, `report`, `doctor`)
+          └─► 글로벌 스킬 (3대장 에이전트 자율 `recall` / `checkpoint` / `sync`)
+```
+
+### 실행 모드 분리
+- **상시 로컬 머신 (회사 맥 · 집 맥)**: macOS `launchd`(또는 cron)가 5~10분마다 `daytrace scan && daytrace sync`를 One-shot으로 실행한다. 상주 데몬을 띄우지 않는다.
+- **임시 클라우드 VM (Antigravity 등)**: 데몬 없이 글로벌 스킬 또는 사용자가 작업 시작 시 `recall`/`recent`(원격 pull 포함), 커밋·단계 완료·종료 시 `capture && sync`(Tier 1 + Tier 2 push)를 실행한다.
+
+## 2. 데이터 모델 및 3단 보관 구조
+
+### 2.1 핵심 엔티티
+
+1. **`RepoIdentity` & `MachinePath`**
+   - 저장소 식별자(`repo_id`): `git remote` URL을 정규화한 문자열(예: `github.com/superlucky84/daytrace`). remote가 없는 로컬 전용 저장소는 최초 루트 커밋 해시 + 디렉토리명 기반 지문(`local:<hash>:<name>`)을 사용한다.
+   - 머신별 로컬 경로(`machine_paths`): `(machine_id, repo_id) -> local_abs_path`를 로컬 DB에 보관해 머신마다 다른 작업 경로를 자동 해석한다.
+2. **`Event` (불변 Append-only 단위)**
+   - 공통 필드: `event_id` (불변 결정론적 해시), `machine_id`, `env` (`local` | `cloud`), `ts`, `kind` (`git_commit` | `branch_seen` | `branch_merged` | `branch_deleted` | `doc_touched` | `agent_session` | `checkpoint`), `repo_id`, `branch`, `summary`, `tags[]`, `refs` (커밋 SHA, PR 번호, 문서 상대경로, `transcript_ref`, `wmux_tower` 등).
+3. **`Workstream` (1급 작업 맥락 단위)**
+   - 브랜치 수명에 종속되지 않는 작업 단위.
+   - 필드: `workstream_id`, `title`, `status` (`active` | `merged` | `paused` | `archived`), `summary`, `open_items[]`, `tags[]`, `repos[]`, `branches[]` (`name`, `state`: `active` | `merged_deleted` | `deleted_unmerged`, `merged_pr`, `merged_sha`, `last_seen_at`), `docs[]` (`repo_id`, `rel_path`, `kind`: `shared` | `private`), `sessions[]` (`provider`, `session_id`, `transcript_ref`), `last_activity_at`.
+
+### 2.2 3단 보관 구조 (성능 · 클라우드 보존 · 보안 균형)
+
+| 계층 | 내용 | 저장 위치 | 동기화 방식 | 크기 / 검색 영향 |
+| --- | --- | --- | --- | --- |
+| **Tier 1 (검색 인덱스)** | `workstreams.json` 요약 카탈로그 + 월별 `Event` JSONL + 로컬 SQLite FTS5 | 로컬 + 원격 `daytrace-store` | 기본 sync (최근 N개월 + 전체 카탈로그) | 연 수 MB, 검색 5~20ms |
+| **Tier 2 (정제 대화 아카이브)** | 95% 도구/덤프 노이즈를 제거한 질문·핵심 답변·건드린 파일/커밋 요약 (`transcripts/<session-id>.json.gz`) | 원격 `daytrace-store` Cold Storage + 로컬 캐시 | 클라우드 VM 기본 업로드 / 로컬은 프로필별 선택 / **조회 시 단건 Lazy Fetch** | 세션당 ~5~20KB, 평소 검색·냉기동 영향 0% |
+| **Tier 3 (날것 원본 로그)** | Claude/Codex/Antigravity 원본 `.jsonl` (파일 전체 덤프, stdout 포함) | 해당 머신 로컬 원본 경로 그대로 유지 | **절대 원격 전송 안 함** | 로컬 포인터 참조만 보관 |
+
+## 3. 수집 및 추적 설계
+
+### 3.1 비침습 Git·`docatlas` 스캐너 및 삭제 브랜치 추적
+- 등록된 워크스페이스 루트(예: `~/work`, `~/dev`) 아래 Git 저장소를 탐색하며, 대상 저장소의 `.git/hooks`, 설정, 워킹 트리를 수정하지 않는다.
+- **삭제된 피처 브랜치 사후 행방 추적**:
+  1. 스캔마다 살아있는 로컬 브랜치 목록(`branch_name`, `head_sha`, `upstream`, `dirty`, `touched_docs`)을 `branch_seen` 스냅샷으로 기록한다.
+  2. 다음 스캔에서 이전 활성 브랜치가 사라진 것을 감지하면 다음 순서로 행방을 판정한다:
+     - `git merge-base --is-ancestor <last_head_sha> <default_branch>` 확인 → 일반/리베이스 머지 판정 (`merged_deleted`).
+     - `git reflog` 및 기본 브랜치 최근 커밋에서 브랜치명·커밋 메시지·PR 번호(`#123`)·변경 파일 집합 대조 → Squash 머지 판정 (`merged_deleted` + `merged_sha` / `merged_pr`).
+     - `gh pr list --head <branch_name> --state merged` 조회 가능 시 PR URL·머지 커밋 보강.
+     - 위 근거가 모두 없으면 `deleted_unmerged`로 기록하되, 마지막 `head_sha`, 변경 파일 목록, 연결된 `docatlas` 문서 경로를 그대로 유지한다.
+- **`docatlas` 문서 연결**:
+  - 저장소 내 `docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/IMPLEMENT.md`, `docs/MANUAL_TEST_CHECKLIST.md` 및 `.docatlas/private/<feature>/*` 경로와 수정 시각(`mtime`)을 수집해 현재 브랜치·Workstream에 연결한다.
+
+### 3.2 에이전트 3대장 네이티브 로그 어댑터
+- `wmux` 관제탑 가입 여부와 무관하게 각 도구의 로컬 기본 로그를 직접 읽는다:
+  - **Claude Code**: `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`
+  - **Codex CLI**: `~/.codex/sessions/YYYY/MM/DD/*.jsonl`
+  - **Antigravity**: 로컬 `transcript.jsonl` 경로 (환경별 경로 탐지 어댑터)
+- **증분 커서**: 로컬 SQLite `scan_cursors(file_path, inode, byte_offset, mtime)` 테이블에 마지막 읽은 위치를 저장해 매 스캔 시 추가된 바이트만 읽는다.
+- **노이즈 정제(Distiller)**: 파일 전체 본문 덤프, 대용량 stdout, base64 이미지, 반복 시스템 프롬프트를 스트리밍 단계에서 제거하고 사용자 요청·핵심 응답·도구 호출 메타(경로/명령/결과 코드)만 추려 Tier 2 `.json.gz`로 압축한다.
+- **`wmux` 선택적 보강**: `wmux` 로컬 DB가 존재하는 머신에서만 세션 ID/pane 매핑을 읽기 전용으로 조회해 `wmux_tower`·협업 세션 묶음 힌트를 덧붙인다.
+
+## 4. 검색 성능 및 AI 다면 파이프라인
+
+### 4.1 2단계 검색 (장기 누적 `O(1)` 보장)
+1. **1단계 — 로컬 SQLite FTS5 (`tokenize='trigram'`) + 시간 감쇠 (~10ms)**
+   - `Workstream` 제목·요약·태그(한/영)·저장소명·브랜치명·문서 경로를 `trigram` FTS5 테이블에 인덱싱해 한글 조사 변형 및 부분 일치 검색을 지원한다.
+   - 점수식: `BM25(trigram) + recency_decay(last_activity_at)`로 최근 작업에 가산점을 부여하고 상위 **10~20개 후보 카드**(총 2~4KB)를 추출한다.
+2. **2단계 — AI 재추론 및 응답 합성 (선택·고정 입력)**
+   - 모호한 자연어 질의(`daytrace recall "저번에 결제 실패할 때 손대던 거"`)에서는 1단계 상위 10~20개 카드만 AI에 전달해 최적 Workstream을 판별하고, 현재 머신의 로컬 경로(`machine_paths`), 브랜치 상태, 문서 위치, 남은 할 일을 구조화해 반환한다.
+   - AI 호출이 불가능하거나 `--fast` 플래그를 준 경우 1단계 FTS5 결과를 그대로 반환한다.
+
+### 4.2 AI 4대 역할
+1. **증분 세션 압축기**: 유휴(idle) 판정되거나 새로 완료된 3대장 세션의 Tier 2 정제본만 입력받아 `summary`, `decisions[]`, `open_items[]`, `tags[]`를 생성한다.
+2. **Workstream 클러스터링**: 새 `Event`를 기존 활성 Workstream(동일 `repo_id`·브랜치·최근 7일·의미 유사도)에 귀속시키거나 새 Workstream을 생성한다.
+3. **2단계 Recall 추론**: 상위 후보 카드 기반 자연어 위치 복원.
+4. **브리핑 & 리포트**: `daytrace brief`(진행 중 작업 현황) / `daytrace report --since 7d --format standup|weekly|retro`.
+
+## 5. 원격 동기화 및 보안 경계
+
+### 5.1 원격 저장소 레이아웃 (`<user>/daytrace-store`, Private)
+
+```text
+<user>/daytrace-store/
+  ├─ manifest.json                       # 스키마 버전, 머신 목록, 정책 메타
+  ├─ workstreams.json                    # Tier 1 전체 Workstream 요약 카탈로그 (수백 KB)
+  ├─ events/
+  │   └─ <machine-id>/
+  │       └─ <YYYY-MM>.jsonl             # 머신별·월별 Append-only 이벤트 로그
+  └─ transcripts/
+      └─ <session-id>.json.gz            # Tier 2 정제 대화 아카이브 (Lazy Fetch)
+```
+
+### 5.2 동기화 및 권한 차단(Outbox) 계약
+- **자동 발견**: 별도 환경변수 없이 `gh api user --jq .login`으로 로그인 계정을 확인하고 `<login>/daytrace-store`를 기본 원격 저장소로 사용한다.
+- **경량 접근 (`DC-11`, `DC-12`)**: 로컬 머신과 클라우드 VM 모두 무클론 `gh api` 단건 read/write로 통일한다. 냉기동 시 `workstreams.json`과 최근 2~3개월치 `events/`만 당겨오고, 이전 월 이벤트와 `transcripts/*.json.gz`는 필요 시에만 lazy fetch한다. 공용 `workstreams.json`은 `gh api` 파일 SHA 기반 낙관적 잠금으로 갱신하며, 409 충돌 시 최신본을 다시 내려받아 멱등 재계산 후 재시도한다.
+- **최초 생성 정책 (`DC-14`)**: `daytrace init` 실행 시 `<login>/daytrace-store`가 없으면 사용자에게 명시적 동의를 받은 뒤 `gh repo create --private`로 생성한다. `scan`/`recall` 중 무확인 자동 생성은 금지한다.
+- **권한 차단 / 저장소 미발견 처리 (우회 금지)**:
+  - `HTTP 401` / `403` / `404` 또는 네트워크 차단 시 권한 우회를 시도하지 않는다.
+  - 현재 `gh` 계정, 대상 저장소명, 원인(예: 프로젝트 리소스 미첨부, 계정 불일치, 저장소 미생성)을 명확히 경고한다.
+  - 새 이벤트와 정제 대화는 로컬 Outbox(`~/.local/share/daytrace/outbox/`)에 안전하게 보류하며, 권한 확보 후 `daytrace sync` 재실행 시 멱등 병합으로 유실 없이 반영한다.
+- **시크릿 필터링**: Tier 1·Tier 2 생성 단계에서 토큰/API 키 패턴(`ghp_`, `sk-`, `Bearer `, `.env` 값 등)을 자동 마스킹(redaction)하여 원격 저장소에 시크릿이 유입되지 않도록 차단한다.
+
+### 5.3 워크스페이스 보안 프로필 (`DC-10`)
+- 워크스페이스 루트 또는 저장소별 정책:
+  - `full`: Tier 1 + Tier 2 원격 동기화 (`personal` 및 클라우드 VM 기본값)
+  - `summary-only`: Tier 1(메타데이터·짧은 요약)만 원격 동기화 (`work` 프로필 기본값, Tier 2 대화 아카이브는 로컬 전용)
+  - `local-only`: 로컬 SQLite에만 기록, 원격 전송 완전 차단
+
+## 6. CLI 및 글로벌 스킬 인터페이스 (v0.1 범위, v0.2 웹 뷰어 예정)
+
+| 명령 | 용도 |
+| --- | --- |
+| `daytrace init` | 워크스페이스 루트·프로필 등록 및 `<user>/daytrace-store` 점검/생성(사용자 동의 후) |
+| `daytrace doctor` | `gh` 로그인 계정, 저장소 접근 권한, 3대장 로그 경로, Outbox 대기 건수 진단 |
+| `daytrace scan` | Git·`docatlas`·3대장 로그 증분 스캔 및 로컬 인덱스 갱신 |
+| `daytrace sync` | Outbox 반영 + 머신별 이벤트 push/pull + 요약 카탈로그 동기화 |
+| `daytrace capture` | 클라우드/수동 체크포인트용 `scan + distill + sync` 단발 실행 |
+| `daytrace recent [--days N] [--repo R]` | 최근 활성/종료 Workstream 목록 조회 |
+| `daytrace recall "<질의>" [--fast] [--json]` | 자연어 기반 저장소·브랜치·문서·맥락 복원 |
+| `daytrace show <workstream-id> [--transcript]` | 상세 타임라인 조회 및 Tier 2 정제 대화 Lazy Fetch |
+| `daytrace checkpoint "<메모>"` | 에이전트 또는 사용자의 명시적 의사결정/마무리 메모 기록 |
+| `daytrace brief` / `daytrace report` | 진행 중 작업 브리핑 / 주간·스탠드업 리포트 생성 |
+| `daytrace skill install` | Claude Code · Codex · Antigravity 글로벌 스킬 설치 안내/배치 |
+
+*(v0.2 예정 — `DC-13`: `lithent` 기반 로컬 웹 타임라인 뷰어를 별도 Phase로 추가한다.)*
+
+## 7. 모듈 경계 (후보 디렉토리 구조)
+
+```text
+bin/daytrace.js           # 실행 진입점 (CLI 인자 파싱·종료 코드)
+src/
+  ├─ core/                # 스키마, event_id 해싱, redaction, 프로필 정책
+  ├─ store/               # 로컬 SQLite (node:sqlite FTS5 trigram), 커서, Outbox
+  ├─ collectors/
+  │   ├─ git.js           # 비침습 Git 스캔, 삭제 브랜치 추적, docatlas 문서 탐지
+  │   ├─ agents/          # claude.js, codex.js, antigravity.js 증분 파서 + distiller
+  │   └─ wmux.js          # 선택적 wmux 메타데이터 읽기 전용 보강
+  ├─ sync/                # gh api 단일 원본 어댑터, 월별 샤딩, lazy fetch
+  ├─ ai/                  # 세션 압축, Workstream 클러스터링, 2단계 Recall, 리포트
+  └─ skills/              # 3대장 글로벌 스킬 템플릿 및 설치기
+test/                     # 단위·경계·성능·멀티머신 통합 테스트 및 합성 픽스처
+```
+
+## 8. 결정 체크리스트 (Decision Checklist)
+
+### 확정된 결정 (v0.1 미결 없음)
+
+- [x] **DC-01 — 프로젝트 및 패키지 이름**: `daytrace` (원격 데이터 저장소 기본명 `<user>/daytrace-store`).  
+  - *근거*: GitHub·npm 모두 미선점이라 `npx daytrace` 배포 가능하며 기존 도구군(`docatlas`, `wmux`, `ctxbin`)과 결이 맞는다.  
+  - *검증 연결*: Phase 1 패키지 메타데이터, Phase 7 `npm pack --dry-run` 및 M-01.
+- [x] **DC-02 — 1차 지원 에이전트 수집 방식**: Claude Code · Codex CLI · Antigravity 3대장의 네이티브 로컬 로그 직접 파싱 (`wmux` 비의존, 선택 보강).  
+  - *근거*: 사용자가 3대장만 사용하며, 모든 세션을 `wmux` 관제탑에 초대해야 하는 부담을 제거해야 한다.  
+  - *검증 연결*: Phase 3 3대장 어댑터 단위 테스트 및 M-04, M-05.
+- [x] **DC-03 — 원격 동기화 단일 진실 원천**: `gh` 기반 개인 Private Repo(`<user>/daytrace-store`) 단일 원본 사용 (외부 KV 이중 폴백 제외).  
+  - *근거*: 무료 KV 용량 한계와 3대장별 환경변수 세팅 부담을 없애고, 양쪽 저장소 분기(split-brain)를 원천 차단한다.  
+  - *검증 연결*: Phase 4 동기화 테스트 및 M-07, M-08.
+- [x] **DC-04 — 3단 보관 구조 및 정제 대화 Lazy Fetch**: Tier 1(인덱스·요약), Tier 2(정제 대화 `.json.gz` 원격 Cold Storage + Lazy Fetch), Tier 3(날것 `.jsonl` 로컬 전용).  
+  - *근거*: 임시 클라우드 VM의 작업 휘발을 막으면서도 장기 누적 시 검색 성능과 클라우드 냉기동 속도를 유지한다.  
+  - *검증 연결*: Phase 3 Distiller 테스트, Phase 4 Lazy Fetch 테스트, Phase 6 벤치마크 및 M-09, M-12.
+- [x] **DC-05 — 샌드박스/권한 차단 처리**: 권한 우회 금지, 명확한 경고 출력 + 로컬 Outbox 보류 및 재전송.  
+  - *근거*: 호스트/토큰 스코프 보안을 준수하면서 작업 맥락 유실을 방지한다.  
+  - *검증 연결*: Phase 4 권한 오류 모킹 테스트 및 M-10.
+- [x] **DC-06 — 다중 머신 충돌 방지**: 불변 `event_id` + 머신별·월별 Append-only JSONL + 로컬 SQLite FTS5 재구축.  
+  - *근거*: 회사 맥·집 맥·클라우드 VM이 동시에 작업해도 SQLite 바이너리 충돌 없이 멱등 병합된다.  
+  - *검증 연결*: Phase 1 멱등 병합 테스트, Phase 7 멀티 머신 통합 테스트 및 M-08.
+- [x] **DC-07 — 실행 모델**: 데몬 비의존 One-shot CLI 중심 (로컬은 `launchd` 주기 실행, 클라우드는 스킬/사용자 on-demand 실행).  
+  - *근거*: `launchd`가 없는 임시 Linux 클라우드 VM에서도 동일한 코드 경로로 동작해야 한다.  
+  - *검증 연결*: Phase 5 `launchd` / 클라우드 원샷 실행 검증 및 M-06, M-09.
+- [x] **DC-08 — 구현 런타임 (2026-12-18 확정)**: Node.js 22+ TypeScript(ES Modules, 내장 `node:sqlite`, 네이티브 C++ 애드온 0개).  
+  - *근거*: `npx daytrace`로 macOS·Linux·임시 클라우드 VM에서 빌드 없이 즉시 실행 가능하며 `docatlas`·`ctxbin`·`lithent` 생태계와 통일된다.  
+  - *검증 연결*: Phase 0 `node:sqlite` 실증, Phase 1 CLI, Phase 7 `npm pack` 설치 검증 및 M-01.
+- [x] **DC-09 — AI 요약·클러스터링·Recall 실행 백엔드 (2026-12-18 확정)**: 로컬은 설정된 3대장 CLI(Claude/Codex/Antigravity) headless 호출, 클라우드 VM은 현재 대화 에이전트 스킬 체크포인트 주입 + `--fast`(비-AI) 폴백.  
+  - *근거*: 별도 LLM API 키 발급·관리 없이 기존 3대장 로그인을 그대로 활용하고, 클라우드 내 CLI 중첩 호출 부담을 피한다.  
+  - *검증 연결*: Phase 5 AI 파이프라인 테스트 및 M-11.
+- [x] **DC-10 — 회사(`work`) 프로필 기본 보안 정책 (2026-12-18 확정)**: `summary-only` (Tier 1 메타데이터·짧은 요약만 원격 sync, Tier 2 대화 아카이브는 로컬 전용; 사용자가 루트/저장소별로 `local-only`·`full` 전환 가능).  
+  - *근거*: 집·클라우드에서도 회사 작업 위치/요약은 조회할 수 있게 하되 상세 대화는 로컬 경계 안에 유지한다.  
+  - *검증 연결*: Phase 2 정책 필터링 테스트, Phase 6 유출 차단 회귀 테스트 및 M-13.
+- [x] **DC-11 — `gh` 원격 동기화 전송 방식 (2026-12-18 확정)**: 로컬·클라우드 모두 무클론 `gh api` 단건 read/write로 통일.  
+  - *근거*: 로컬과 클라우드의 동기화 코드 경로를 하나로 단순화하고 거대한 원격 mirror clone 관리를 없앤다.  
+  - *검증 연결*: Phase 0 `gh api` 실증, Phase 4 동기화 테스트 및 M-07.
+- [x] **DC-12 — 원격 `workstreams.json` 갱신 전략 (2026-12-18 확정)**: `gh api` 파일 SHA 기반 낙관적 잠금(409 충돌 시 최신본 pull 후 멱등 재계산 재시도).  
+  - *근거*: 클라우드 VM 냉기동 시 요약 카탈로그 1개 파일만 즉시 읽을 수 있는 장점을 유지하면서 다중 머신 동시 갱신 경합을 안전하게 해소한다.  
+  - *검증 연결*: Phase 0 실증, Phase 4 동시 갱신 테스트, Phase 6 Test Hardening 및 M-08.
+- [x] **DC-13 — 사람용 인터랙티브 뷰 방향 (2026-12-18 확정)**: v0.1은 CLI + 글로벌 스킬에 집중하고, v0.2에서 `lithent` 기반 로컬 웹 타임라인 뷰어를 추가한다.  
+  - *근거*: v0.1 핵심 가치(수집·동기화·Recall·글로벌 스킬)를 빠르게 완성하고, 이후 동일 TS/JS 생태계인 `lithent`로 가벼운 로컬 UI를 얹는다.  
+  - *검증 연결*: v0.1 범위 경계 확인 (v0.2 별도 Phase에서 검증).
+- [x] **DC-14 — `<user>/daytrace-store` 최초 생성 정책 (2026-12-18 확정)**: `daytrace init` 실행 시 미존재 확인 후 사용자 명시적 동의 하에 `gh repo create --private`로 자동 생성 (`scan`/`recall` 중 무확인 생성 금지).  
+  - *근거*: 초기 진입 마찰을 줄이면서 파괴적/외부 변경 작업에 대한 명시적 동의 원칙을 지킨다.  
+  - *검증 연결*: Phase 4 초기화 테스트 및 M-02.
