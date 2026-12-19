@@ -6,4 +6,7 @@ export * from './core/merge.js';
 export * from './core/jsonl.js';
 export * from './store/db.js';
 export * from './store/search.js';
+export * from './collectors/workspace.js';
+export * from './collectors/docatlas.js';
+export * from './collectors/git.js';
 export { runCli, readPackageVersion, formatHelp } from './cli.js';

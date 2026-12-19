@@ -1,0 +1,849 @@
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { withEventId } from '../core/event-id.js';
+import { redactText } from '../core/redaction.js';
+import type {
+  BranchRecord,
+  DaytraceEvent,
+  DocLink,
+  EnvKind,
+  SyncPolicy,
+  Workstream,
+  WorkspaceRootConfig,
+} from '../core/types.js';
+import type { DaytraceStore } from '../store/db.js';
+import { scanDocatlasDocs, toDocLinks, type ScannedDocFile } from './docatlas.js';
+import { discoverGitRepos, type DiscoveredRepo } from './workspace.js';
+
+export interface BranchSnapshot {
+  branch: string;
+  head_sha: string;
+  base_sha?: string;
+  commit_count: number;
+  head_time_ms: number;
+  created_hint_ms: number;
+  touched_files: string[];
+  patch_ids: string[];
+  docs: DocLink[];
+  last_seen_at: number;
+}
+
+export interface MergedPrInfo {
+  number: number;
+  mergeCommitSha?: string;
+  title?: string;
+}
+
+export type GhPrLookup = (repoId: string, branchName: string) => MergedPrInfo | null;
+
+export interface DeletedBranchClassification {
+  state: 'merged_deleted' | 'deleted_unmerged';
+  strategy: 'zero_commits' | 'ancestor' | 'gh_pr' | 'patch_id' | 'squash_heuristic' | 'none';
+  merged_sha?: string;
+  merged_pr?: number;
+  subject?: string;
+  jaccard?: number;
+}
+
+export interface ScanGitRepoOptions {
+  store: DaytraceStore;
+  repoPath: string;
+  machineId: string;
+  env: EnvKind;
+  policy: SyncPolicy;
+  nowMs?: number;
+  maxRecentCommits?: number;
+  ghPrLookup?: GhPrLookup;
+}
+
+export interface RepoScanResult {
+  repo_id: string;
+  repo_path: string;
+  default_branch: string;
+  policy: SyncPolicy;
+  active_branches: string[];
+  deleted_branches: Array<{
+    branch: string;
+    classification: DeletedBranchClassification;
+    docs: DocLink[];
+  }>;
+  docs_found: number;
+  events_inserted: number;
+  events_skipped: number;
+}
+
+function runGit(repoPath: string, args: readonly string[], input?: string): string | null {
+  try {
+    return execFileSync('git', [...args], {
+      cwd: repoPath,
+      encoding: 'utf8',
+      input,
+      stdio: ['pipe', 'pipe', 'ignore'],
+      maxBuffer: 10 * 1024 * 1024,
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
+function slugify(value: string): string {
+  const s = value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  return s || 'repo';
+}
+
+/**
+ * Normalizes SSH / HTTPS git remote URLs into a credential-free canonical repo_id
+ * (e.g. `github.com/superlucky84/daytrace`).
+ */
+export function normalizeGitRemoteUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+
+  // SCP-style SSH: git@github.com:owner/repo.git
+  const scpMatch = trimmed.match(/^(?:[^@]+@)?([^:/\s]+):(.+)$/);
+  if (scpMatch && !trimmed.includes('://')) {
+    const host = (scpMatch[1] ?? '').toLowerCase();
+    const repoPath = (scpMatch[2] ?? '').replace(/^\/+/, '').replace(/\.git$/i, '');
+    return `${host}/${repoPath}`;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    const repoPath = parsed.pathname.replace(/^\/+/, '').replace(/\.git$/i, '');
+    return `${host}/${repoPath}`;
+  } catch {
+    return trimmed.replace(/\.git$/i, '');
+  }
+}
+
+export function resolveRepoIdentity(repoPath: string): {
+  repoId: string;
+  remoteUrl?: string;
+} {
+  const originUrl = runGit(repoPath, ['remote', 'get-url', 'origin']);
+  if (originUrl) {
+    return { repoId: normalizeGitRemoteUrl(originUrl), remoteUrl: originUrl };
+  }
+  const remotes = runGit(repoPath, ['remote']);
+  const firstRemote = remotes?.split('\n').filter(Boolean)[0];
+  if (firstRemote) {
+    const url = runGit(repoPath, ['remote', 'get-url', firstRemote]);
+    if (url) {
+      return { repoId: normalizeGitRemoteUrl(url), remoteUrl: url };
+    }
+  }
+
+  const rootCommits = runGit(repoPath, ['rev-list', '--max-parents=0', 'HEAD']);
+  const firstRoot = rootCommits?.split('\n').filter(Boolean)[0];
+  const dirSlug = slugify(path.basename(repoPath));
+  if (firstRoot) {
+    return { repoId: `local:${firstRoot.slice(0, 12)}:${dirSlug}` };
+  }
+  return { repoId: `local:empty:${dirSlug}` };
+}
+
+export function detectDefaultBranch(repoPath: string): string {
+  const sym = runGit(repoPath, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+  if (sym) {
+    return sym.replace(/^origin\//, '');
+  }
+  const headsRaw = runGit(repoPath, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']);
+  const heads = headsRaw ? headsRaw.split('\n').filter(Boolean) : [];
+  if (heads.includes('main')) return 'main';
+  if (heads.includes('master')) return 'master';
+  const current = runGit(repoPath, ['symbolic-ref', '--short', 'HEAD']);
+  if (current) return current;
+  return heads[0] ?? 'main';
+}
+
+function computePatchIdForCommit(repoPath: string, sha: string): string | null {
+  const diff = runGit(repoPath, ['diff-tree', '-p', '--root', sha]);
+  if (!diff) return null;
+  const out = runGit(repoPath, ['patch-id', '--stable'], diff);
+  if (!out) return null;
+  return out.split(/\s+/)[0] ?? null;
+}
+
+function extractPrNumberFromSubject(subject: string): number | undefined {
+  const m = subject.match(/(?:#|pull request #)(\d+)/i);
+  return m?.[1] ? Number(m[1]) : undefined;
+}
+
+function defaultGhPrLookup(repoId: string, branchName: string): MergedPrInfo | null {
+  if (!repoId.startsWith('github.com/')) return null;
+  const ownerRepo = repoId.slice('github.com/'.length);
+  try {
+    const out = execFileSync(
+      'gh',
+      [
+        'pr',
+        'list',
+        '-R',
+        ownerRepo,
+        '--head',
+        branchName,
+        '--state',
+        'merged',
+        '--limit',
+        '1',
+        '--json',
+        'number,mergeCommit,title',
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 },
+    );
+    const list = JSON.parse(out) as Array<{
+      number?: number;
+      mergeCommit?: { oid?: string };
+      title?: string;
+    }>;
+    const first = list[0];
+    if (first && typeof first.number === 'number') {
+      return {
+        number: first.number,
+        mergeCommitSha: first.mergeCommit?.oid,
+        title: first.title,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function classifyDeletedBranch(
+  repoPath: string,
+  repoId: string,
+  prevSnap: BranchSnapshot,
+  defaultBranch: string,
+  ghPrLookup?: GhPrLookup,
+): DeletedBranchClassification {
+  // 1. 0-commit empty branch exemption (M-03): never misclassify as merged_deleted
+  if (prevSnap.commit_count === 0) {
+    return { state: 'deleted_unmerged', strategy: 'zero_commits' };
+  }
+
+  // 2. Direct ancestor check (regular merge / fast-forward)
+  const isAncestor = runGit(repoPath, [
+    'merge-base',
+    '--is-ancestor',
+    prevSnap.head_sha,
+    defaultBranch,
+  ]);
+  if (isAncestor !== null) {
+    const mergeSha =
+      runGit(repoPath, [
+        'log',
+        defaultBranch,
+        '--ancestry-path',
+        '--merges',
+        `${prevSnap.head_sha}..${defaultBranch}`,
+        '--format=%H',
+        '-n',
+        '1',
+      ]) || prevSnap.head_sha;
+    const mergeSubject = runGit(repoPath, ['show', '-s', '--format=%s', mergeSha]) ?? '';
+    return {
+      state: 'merged_deleted',
+      strategy: 'ancestor',
+      merged_sha: mergeSha,
+      merged_pr: extractPrNumberFromSubject(mergeSubject),
+      subject: mergeSubject || undefined,
+    };
+  }
+
+  // 3. Optional gh PR lookup (handles squash & rebase-and-merge accurately when PR exists)
+  if (ghPrLookup) {
+    const pr = ghPrLookup(repoId, prevSnap.branch);
+    if (pr) {
+      return {
+        state: 'merged_deleted',
+        strategy: 'gh_pr',
+        merged_pr: pr.number,
+        merged_sha: pr.mergeCommitSha,
+        subject: pr.title,
+      };
+    }
+  }
+
+  // 4. Inspect recent commits on defaultBranch (since branch creation hint) for patch-id & squash match
+  const recentRaw = runGit(repoPath, ['log', defaultBranch, '-n', '40', '--format=%H\t%ct\t%s']);
+  const recentCommits = recentRaw
+    ? recentRaw
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => {
+          const [sha = '', ct = '0', ...rest] = line.split('\t');
+          return { sha, timeMs: Number(ct) * 1000, subject: rest.join('\t') };
+        })
+        .filter((c) => c.timeMs >= prevSnap.created_hint_ms - 60_000)
+    : [];
+
+  // 4a. Patch-id matching (catches rebase-and-merge offline!)
+  if (prevSnap.patch_ids.length > 0) {
+    const branchPatchSet = new Set(prevSnap.patch_ids);
+    for (const c of recentCommits) {
+      const pid = computePatchIdForCommit(repoPath, c.sha);
+      if (pid && branchPatchSet.has(pid)) {
+        return {
+          state: 'merged_deleted',
+          strategy: 'patch_id',
+          merged_sha: c.sha,
+          merged_pr: extractPrNumberFromSubject(c.subject),
+          subject: c.subject || undefined,
+        };
+      }
+    }
+  }
+
+  // 4b. Squash heuristic: pick highest Jaccard file-overlap candidate
+  if (prevSnap.touched_files.length > 0) {
+    const prevFiles = new Set(prevSnap.touched_files);
+    const branchLeaf = prevSnap.branch.split('/').pop()?.toLowerCase() ?? '';
+    let best: { sha: string; subject: string; jaccard: number } | null = null;
+
+    for (const c of recentCommits) {
+      const filesRaw = runGit(repoPath, ['diff-tree', '--no-commit-id', '--name-only', '-r', c.sha]);
+      const commitFiles = filesRaw ? filesRaw.split('\n').filter(Boolean) : [];
+      if (commitFiles.length === 0) continue;
+      const overlap = commitFiles.filter((f) => prevFiles.has(f)).length;
+      if (overlap === 0) continue;
+      const union = new Set([...prevFiles, ...commitFiles]).size;
+      const jaccard = union > 0 ? overlap / union : 0;
+      const nameHint = branchLeaf.length >= 3 && c.subject.toLowerCase().includes(branchLeaf);
+      if ((jaccard >= 0.7 || (jaccard >= 0.5 && nameHint)) && (!best || jaccard > best.jaccard)) {
+        best = { sha: c.sha, subject: c.subject, jaccard: Number(jaccard.toFixed(2)) };
+      }
+    }
+
+    if (best) {
+      return {
+        state: 'merged_deleted',
+        strategy: 'squash_heuristic',
+        merged_sha: best.sha,
+        merged_pr: extractPrNumberFromSubject(best.subject),
+        subject: best.subject || undefined,
+        jaccard: best.jaccard,
+      };
+    }
+  }
+
+  return { state: 'deleted_unmerged', strategy: 'none' };
+}
+
+function collectActiveBranchSnapshots(
+  repoPath: string,
+  repoId: string,
+  defaultBranch: string,
+  scannedDocs: readonly ScannedDocFile[],
+  nowMs: number,
+): Map<string, BranchSnapshot> {
+  const out = runGit(repoPath, [
+    'for-each-ref',
+    '--format=%(refname:short)\t%(objectname)\t%(committerdate:unix)',
+    'refs/heads',
+  ]);
+  const currentBranch = runGit(repoPath, ['symbolic-ref', '--short', 'HEAD']);
+  const map = new Map<string, BranchSnapshot>();
+  if (!out) return map;
+
+  for (const line of out.split('\n').filter(Boolean)) {
+    const [branch = '', sha = '', ctStr = '0'] = line.split('\t');
+    if (!branch || !sha) continue;
+    const headTimeMs = Number(ctStr) * 1000 || nowMs;
+    const isDefault = branch === defaultBranch;
+    const commitCount = isDefault
+      ? 0
+      : Number(runGit(repoPath, ['rev-list', '--count', `${defaultBranch}..${sha}`]) ?? '0');
+    const baseSha = isDefault
+      ? undefined
+      : (runGit(repoPath, ['merge-base', defaultBranch, sha]) ?? undefined);
+    const filesRaw =
+      !isDefault && commitCount > 0
+        ? runGit(repoPath, ['diff', '--name-only', `${defaultBranch}...${sha}`])
+        : '';
+    const touchedFiles = filesRaw ? filesRaw.split('\n').filter(Boolean) : [];
+
+    // Compute per-commit patch-ids (capped at 10 commits for speed)
+    const patchIds: string[] = [];
+    if (!isDefault && commitCount > 0 && commitCount <= 10) {
+      const shasRaw = runGit(repoPath, ['rev-list', `${defaultBranch}..${sha}`]);
+      for (const csha of shasRaw ? shasRaw.split('\n').filter(Boolean) : []) {
+        const pid = computePatchIdForCommit(repoPath, csha);
+        if (pid) patchIds.push(pid);
+      }
+    }
+
+    // Oldest commit time on branch as creation hint
+    let createdHintMs = headTimeMs;
+    if (!isDefault && commitCount > 0) {
+      const firstCt = runGit(repoPath, [
+        'log',
+        `${defaultBranch}..${sha}`,
+        '--reverse',
+        '--format=%ct',
+        '-n',
+        '1',
+      ]);
+      if (firstCt) createdHintMs = Number(firstCt) * 1000;
+    }
+
+    // Correlate both git-tracked shared docs and git-ignored .docatlas/private/* docs via FS mtime
+    const correlatedDocs: DocLink[] = scannedDocs
+      .filter((d) => {
+        if (touchedFiles.includes(d.rel_path)) return true;
+        if (d.kind === 'private') {
+          const isCurrent = branch === currentBranch;
+          const nearHead = Math.abs(d.mtime_ms - headTimeMs) <= 60 * 60 * 1000;
+          return isCurrent || (!isDefault && nearHead);
+        }
+        return false;
+      })
+      .map((d) => ({
+        repo_id: repoId,
+        rel_path: d.rel_path,
+        kind: d.kind,
+        mtime_ms: d.mtime_ms,
+      }));
+
+    map.set(branch, {
+      branch,
+      head_sha: sha,
+      base_sha: baseSha,
+      commit_count: commitCount,
+      head_time_ms: headTimeMs,
+      created_hint_ms: createdHintMs,
+      touched_files: touchedFiles,
+      patch_ids: patchIds,
+      docs: correlatedDocs,
+      last_seen_at: nowMs,
+    });
+  }
+
+  return map;
+}
+
+/**
+ * Inspects git reflog for short-lived branches that were created and deleted between scans.
+ */
+function discoverReflogDeletedSnapshots(
+  repoPath: string,
+  repoId: string,
+  defaultBranch: string,
+  activeBranches: ReadonlySet<string>,
+  knownPrevBranches: ReadonlySet<string>,
+  scannedDocs: readonly ScannedDocFile[],
+  nowMs: number,
+): BranchSnapshot[] {
+  const reflogRaw = runGit(repoPath, ['reflog', '-n', '80', '--format=%H\t%ct\t%gs']);
+  if (!reflogRaw) return [];
+
+  const candidates = new Map<string, { sha: string; timeMs: number }>();
+  const lines = reflogRaw.split('\n').filter(Boolean);
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? '';
+    const [, ctStr = '0', ...rest] = line.split('\t');
+    const msg = rest.join('\t');
+    const m = msg.match(/^checkout: moving from (\S+) to (\S+)$/);
+    if (!m) continue;
+    const fromBranch = m[1] ?? '';
+    if (
+      !fromBranch ||
+      fromBranch === defaultBranch ||
+      activeBranches.has(fromBranch) ||
+      knownPrevBranches.has(fromBranch) ||
+      /^[0-9a-f]{40}$/.test(fromBranch) ||
+      candidates.has(fromBranch)
+    ) {
+      continue;
+    }
+    // The entry immediately below `moving from X to Y` in reflog holds HEAD while on branch X
+    const prevEntry = lines[i + 1];
+    const prevSha = prevEntry?.split('\t')[0] ?? '';
+    const timeMs = Number(ctStr) * 1000 || nowMs;
+    candidates.set(fromBranch, { sha: prevSha, timeMs });
+  }
+
+  const snapshots: BranchSnapshot[] = [];
+  for (const [branch, info] of candidates) {
+    let commitCount = 0;
+    let touchedFiles: string[] = [];
+    const patchIds: string[] = [];
+    if (info.sha && runGit(repoPath, ['cat-file', '-t', info.sha]) === 'commit') {
+      commitCount = Number(
+        runGit(repoPath, ['rev-list', '--count', `${defaultBranch}..${info.sha}`]) ?? '0',
+      );
+      if (commitCount > 0) {
+        const filesRaw = runGit(repoPath, [
+          'diff',
+          '--name-only',
+          `${defaultBranch}...${info.sha}`,
+        ]);
+        touchedFiles = filesRaw ? filesRaw.split('\n').filter(Boolean) : [];
+        const pid = computePatchIdForCommit(repoPath, info.sha);
+        if (pid) patchIds.push(pid);
+      } else {
+        // Might already be an ancestor of defaultBranch (regular merge!)
+        const isAnc = runGit(repoPath, ['merge-base', '--is-ancestor', info.sha, defaultBranch]);
+        const headOfDefault = runGit(repoPath, ['rev-parse', defaultBranch]);
+        if (isAnc !== null && info.sha !== headOfDefault) {
+          commitCount = 1;
+        }
+      }
+    }
+
+    const docs = scannedDocs
+      .filter((d) => touchedFiles.includes(d.rel_path))
+      .map((d) => ({
+        repo_id: repoId,
+        rel_path: d.rel_path,
+        kind: d.kind,
+        mtime_ms: d.mtime_ms,
+      }));
+
+    snapshots.push({
+      branch,
+      head_sha: info.sha,
+      commit_count: commitCount,
+      head_time_ms: info.timeMs,
+      created_hint_ms: info.timeMs - 5 * 60 * 1000,
+      touched_files: touchedFiles,
+      patch_ids: patchIds,
+      docs,
+      last_seen_at: info.timeMs,
+    });
+  }
+
+  return snapshots;
+}
+
+function deterministicWorkstreamId(repoId: string, branchOrDefault: string): string {
+  const hash = crypto
+    .createHash('sha256')
+    .update(`${repoId}\0${branchOrDefault}`)
+    .digest('hex')
+    .slice(0, 12);
+  return `ws-${slugify(branchOrDefault)}-${hash}`;
+}
+
+export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
+  const { store, repoPath, machineId, env, policy } = options;
+  const nowMs = options.nowMs ?? Date.now();
+  const maxRecentCommits = options.maxRecentCommits ?? 15;
+  const nowIso = new Date(nowMs).toISOString();
+
+  const { repoId } = resolveRepoIdentity(repoPath);
+  const defaultBranch = detectDefaultBranch(repoPath);
+
+  // Register machine-specific local path mapping
+  store.setMachinePath({
+    machine_id: machineId,
+    repo_id: repoId,
+    local_path: path.resolve(repoPath),
+    updated_at: nowMs,
+  });
+
+  // Scan docatlas files directly from filesystem (shared docs/* + git-ignored .docatlas/private/*)
+  const scannedDocs = scanDocatlasDocs(repoPath);
+  const events: DaytraceEvent[] = [];
+
+  for (const doc of scannedDocs) {
+    events.push(
+      withEventId({
+        machine_id: machineId,
+        env,
+        ts: new Date(doc.mtime_ms).toISOString(),
+        kind: 'doc_touched',
+        repo_id: repoId,
+        summary: redactText(`Document ${doc.kind}: ${doc.rel_path}`),
+        tags: ['docatlas', doc.kind],
+        refs: {
+          rel_path: doc.rel_path,
+          content_hash: doc.content_hash,
+          sync_policy: policy,
+        },
+      }),
+    );
+  }
+
+  // Load previous branch snapshot from scan_cursors
+  const snapshotKey = `git-branches:${repoId}`;
+  const prevCursor = store.getScanCursor(snapshotKey);
+  const prevBranchesObj =
+    (prevCursor?.meta_json.branches as Record<string, BranchSnapshot> | undefined) ?? {};
+  const prevBranches = new Map<string, BranchSnapshot>(Object.entries(prevBranchesObj));
+
+  // Snapshot active branches
+  const currentBranches = collectActiveBranchSnapshots(
+    repoPath,
+    repoId,
+    defaultBranch,
+    scannedDocs,
+    nowMs,
+  );
+  const activeBranchSet = new Set(currentBranches.keys());
+
+  for (const snap of currentBranches.values()) {
+    events.push(
+      withEventId({
+        machine_id: machineId,
+        env,
+        ts: nowIso,
+        kind: 'branch_seen',
+        repo_id: repoId,
+        branch: snap.branch,
+        summary: redactText(`Branch ${snap.branch} at ${snap.head_sha.slice(0, 8)}`),
+        tags: [snap.branch],
+        refs: {
+          head_sha: snap.head_sha,
+          touched_files: snap.touched_files.slice(0, 20),
+          sync_policy: policy,
+        },
+      }),
+    );
+
+    if (snap.branch !== defaultBranch) {
+      const wsId = deterministicWorkstreamId(repoId, snap.branch);
+      const branchRec: BranchRecord = {
+        repo_id: repoId,
+        name: snap.branch,
+        state: 'active',
+        last_head_sha: snap.head_sha,
+        last_seen_at: snap.last_seen_at,
+      };
+      const ws: Workstream = {
+        workstream_id: wsId,
+        title: `${path.basename(repoPath)} — ${snap.branch}`,
+        status: 'active',
+        summary: redactText(
+          `활성 브랜치 ${snap.branch} (${snap.commit_count} commits, ${snap.touched_files.length} files)`,
+        ),
+        open_items: [],
+        tags: [path.basename(repoPath), snap.branch],
+        repos: [repoId],
+        branches: [branchRec],
+        docs: snap.docs,
+        sessions: [],
+        last_activity_at: snap.head_time_ms,
+      };
+      store.upsertWorkstream(ws);
+    }
+  }
+
+  // Recent commits on HEAD / default branch
+  const commitsRaw = runGit(repoPath, [
+    'log',
+    '--all',
+    `-n`,
+    String(maxRecentCommits),
+    '--format=%H\t%ct\t%s',
+  ]);
+  if (commitsRaw) {
+    for (const line of commitsRaw.split('\n').filter(Boolean)) {
+      const [sha = '', ct = '0', ...rest] = line.split('\t');
+      if (!sha) continue;
+      const subject = redactText(rest.join('\t'));
+      events.push(
+        withEventId({
+          machine_id: machineId,
+          env,
+          ts: new Date(Number(ct) * 1000 || nowMs).toISOString(),
+          kind: 'git_commit',
+          repo_id: repoId,
+          summary: subject,
+          tags: [path.basename(repoPath)],
+          refs: {
+            commit_sha: sha,
+            sync_policy: policy,
+          },
+        }),
+      );
+    }
+  }
+
+  // Detect deleted branches (from previous snapshot + reflog short-lived branches)
+  const deletedSnapshots: BranchSnapshot[] = [];
+  for (const [branchName, prevSnap] of prevBranches) {
+    if (branchName === defaultBranch) continue;
+    if (!activeBranchSet.has(branchName)) {
+      deletedSnapshots.push(prevSnap);
+    }
+  }
+
+  const reflogSnaps = discoverReflogDeletedSnapshots(
+    repoPath,
+    repoId,
+    defaultBranch,
+    activeBranchSet,
+    new Set(prevBranches.keys()),
+    scannedDocs,
+    nowMs,
+  );
+  // Keep track of already-processed reflog branches so we don't re-classify infinitely
+  const processedDeletedSet = new Set<string>(
+    Array.isArray(prevCursor?.meta_json.processed_deleted)
+      ? (prevCursor.meta_json.processed_deleted as string[])
+      : [],
+  );
+  for (const rSnap of reflogSnaps) {
+    const key = `${rSnap.branch}:${rSnap.head_sha}`;
+    if (!processedDeletedSet.has(key)) {
+      deletedSnapshots.push(rSnap);
+    }
+  }
+
+  const deletedResults: RepoScanResult['deleted_branches'] = [];
+  for (const dSnap of deletedSnapshots) {
+    const classification = classifyDeletedBranch(
+      repoPath,
+      repoId,
+      dSnap,
+      defaultBranch,
+      options.ghPrLookup,
+    );
+    const kind = classification.state === 'merged_deleted' ? 'branch_merged' : 'branch_deleted';
+    const prText = classification.merged_pr ? ` (PR #${classification.merged_pr})` : '';
+    const summaryText =
+      classification.state === 'merged_deleted'
+        ? `브랜치 ${dSnap.branch} 머지 후 삭제${prText}${classification.subject ? `: ${classification.subject}` : ''}`
+        : `브랜치 ${dSnap.branch} 미머지 삭제 (${classification.strategy})`;
+
+    events.push(
+      withEventId({
+        machine_id: machineId,
+        env,
+        ts: nowIso,
+        kind,
+        repo_id: repoId,
+        branch: dSnap.branch,
+        summary: redactText(summaryText),
+        tags: [dSnap.branch, classification.state],
+        refs: {
+          last_head_sha: dSnap.head_sha,
+          merged_sha: classification.merged_sha,
+          merged_pr: classification.merged_pr,
+          touched_files: dSnap.touched_files.slice(0, 30),
+          sync_policy: policy,
+        },
+      }),
+    );
+
+    const wsId = deterministicWorkstreamId(repoId, dSnap.branch);
+    const branchRec: BranchRecord = {
+      repo_id: repoId,
+      name: dSnap.branch,
+      state: classification.state,
+      merged_pr: classification.merged_pr,
+      merged_sha: classification.merged_sha,
+      last_head_sha: dSnap.head_sha,
+      last_seen_at: nowMs,
+    };
+    store.upsertWorkstream({
+      workstream_id: wsId,
+      title: `${path.basename(repoPath)} — ${dSnap.branch}`,
+      status: classification.state === 'merged_deleted' ? 'merged' : 'archived',
+      summary: redactText(summaryText),
+      open_items: [],
+      tags: [path.basename(repoPath), dSnap.branch, classification.state],
+      repos: [repoId],
+      branches: [branchRec],
+      docs: dSnap.docs,
+      sessions: [],
+      last_activity_at: nowMs,
+    });
+
+    processedDeletedSet.add(`${dSnap.branch}:${dSnap.head_sha}`);
+    deletedResults.push({
+      branch: dSnap.branch,
+      classification,
+      docs: dSnap.docs,
+    });
+  }
+
+  // Upsert default-branch repo-level workstream when docs exist
+  if (scannedDocs.length > 0) {
+    const defaultSnap = currentBranches.get(defaultBranch);
+    store.upsertWorkstream({
+      workstream_id: deterministicWorkstreamId(repoId, defaultBranch),
+      title: `${path.basename(repoPath)} (${defaultBranch})`,
+      status: 'active',
+      summary: redactText(`${path.basename(repoPath)} 기본 브랜치 문서 ${scannedDocs.length}건`),
+      open_items: [],
+      tags: [path.basename(repoPath), defaultBranch, 'docatlas'],
+      repos: [repoId],
+      branches: defaultSnap
+        ? [
+            {
+              repo_id: repoId,
+              name: defaultBranch,
+              state: 'active',
+              last_head_sha: defaultSnap.head_sha,
+              last_seen_at: nowMs,
+            },
+          ]
+        : [],
+      docs: toDocLinks(repoId, scannedDocs),
+      sessions: [],
+      last_activity_at: defaultSnap?.head_time_ms ?? nowMs,
+    });
+  }
+
+  // Persist current branch snapshot cursor
+  store.setScanCursor({
+    file_path: snapshotKey,
+    inode: 'git-refs',
+    byte_offset: currentBranches.size,
+    mtime_ms: nowMs,
+    meta_json: {
+      branches: Object.fromEntries(currentBranches.entries()),
+      processed_deleted: [...processedDeletedSet].slice(-200),
+    },
+  });
+
+  const upsertRes = store.upsertEvents(events);
+  return {
+    repo_id: repoId,
+    repo_path: path.resolve(repoPath),
+    default_branch: defaultBranch,
+    policy,
+    active_branches: [...currentBranches.keys()].sort(),
+    deleted_branches: deletedResults,
+    docs_found: scannedDocs.length,
+    events_inserted: upsertRes.inserted,
+    events_skipped: upsertRes.skipped,
+  };
+}
+
+export interface ScanWorkspacesOptions {
+  store: DaytraceStore;
+  workspaces: readonly WorkspaceRootConfig[];
+  machineId: string;
+  env: EnvKind;
+  nowMs?: number;
+  enableGhPrLookup?: boolean;
+  ghPrLookup?: GhPrLookup;
+}
+
+export function scanWorkspaces(options: ScanWorkspacesOptions): RepoScanResult[] {
+  const repos: DiscoveredRepo[] = discoverGitRepos(options.workspaces);
+  const prLookup =
+    options.ghPrLookup ?? (options.enableGhPrLookup ? defaultGhPrLookup : undefined);
+
+  return repos.map((repo) =>
+    scanGitRepo({
+      store: options.store,
+      repoPath: repo.repoPath,
+      machineId: options.machineId,
+      env: options.env,
+      policy: repo.policy,
+      nowMs: options.nowMs,
+      ghPrLookup: prLookup,
+    }),
+  );
+}

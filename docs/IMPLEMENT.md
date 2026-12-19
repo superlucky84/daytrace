@@ -1,6 +1,6 @@
 # daytrace — 구현 계획
 
-- 상태: Phase 1 구현 완료 (Phase 2 구현 준비 완료)
+- 상태: Phase 2 구현 완료 (Phase 3 구현 준비 완료)
 - 갱신일: 2026-12-18
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -72,19 +72,29 @@ Files:
 - `tsconfig.json` (added)
 - `tsconfig.test.json` (added)
 
-## Phase 2 — 비침습 Git·`docatlas` 스캐너 및 삭제 브랜치 추적기: planned
+## Phase 2 — 비침습 Git·`docatlas` 스캐너 및 삭제 브랜치 추적기: done
 
 Refs: RQ-02, RQ-03, RQ-07, RQ-13, RQ-14, DC-06, DC-10, M-03, M-13
 
 - **진입 조건**: Phase 1 종료 (`DC-10` 회사 프로필 기본값 `summary-only` 확정 완료).
 - **구현 체크리스트**:
-  - [ ] 워크스페이스 루트 탐색 및 보안 프로필(`personal`=`full`, `work`=`summary-only`, 선택 `local-only`) 해석기를 구현한다.
-  - [ ] `git remote` URL 정규화(`repo_id`), 기본 브랜치 동적 감지(`origin/HEAD` → `main` → `master`), 머신별 로컬 절대경로(`machine_paths`) 자동 등록을 구현한다.
-  - [ ] 비침습 Git 스캐너(커밋, 활성 브랜치 스냅샷, `git reflog` 단명 브랜치 탐지)와 삭제 브랜치 사후 행방 판정기(0-커밋 예외, `ancestor`, `gh pr` 우선 매칭, `git patch-id`/Jaccard 최고 점수 Squash/Rebase 매칭, `deleted_unmerged`)를 구현한다.
-  - [ ] 공유 문서(`docs/*`) 및 git-ignored 개인 문서(`.docatlas/private/*`) 파일시스템 직접 스캔(`mtime` + 활성 브랜치 상관) 및 Workstream 연결을 구현한다.
-  - [ ] 대상 Git 저장소 파일·`.git/hooks`·설정을 일절 변경하지 않음을 검증하는 비침습 테스트를 추가한다.
-- **기준 검증**: Phase 1 전체 테스트 + Git 스캐너·삭제 브랜치(일반/squash/rebase/미머지/0-커밋/reflog)·git-ignored `docatlas` 연결·보안 프로필 단위 테스트 통과.
-- **종료 기준**: 피처 브랜치를 머지 후 삭제한 합성 저장소에서 브랜치 행방과 git-ignored 개인 문서 경로까지 정확히 복원하며 대상 저장소를 수정하지 않는다.
+  - [x] 워크스페이스 루트 탐색(심볼릭 링크 순환 차단) 및 보안 프로필(`personal`=`full`, `work`=`summary-only`, 선택 `local-only`) 해석기(`src/collectors/workspace.ts`)를 구현한다.
+  - [x] `git remote` URL 정규화(자격 증명 제거), 기본 브랜치 동적 감지(`origin/HEAD` → `main` → `master`), 머신별 로컬 절대경로(`machine_paths`) 자동 등록을 구현한다.
+  - [x] 비침습 Git 스캐너(커밋, 활성 브랜치 스냅샷, `git reflog` 단명 브랜치 탐지)와 삭제 브랜치 사후 행방 판정기(0-커밋 예외, `ancestor`, `gh pr` 우선 매칭, `git patch-id`/Jaccard 최고 점수 Squash/Rebase 매칭, `deleted_unmerged`)를 구현하고 `daytrace scan` CLI 명령을 연결한다.
+  - [x] 공유 문서(`docs/*`) 및 git-ignored 개인 문서(`.docatlas/private/*`) 파일시스템 직접 스캔(`src/collectors/docatlas.ts`, `mtime` + 활성 브랜치 상관) 및 Workstream 연결을 구현한다.
+  - [x] 대상 Git 저장소 파일·`.git/hooks`·`.git/config`·`git status`를 일절 변경하지 않음을 검증하는 비침습 테스트(`test/git-collector.test.ts`)를 추가한다.
+- **기준 검증**: `npm run check` (Phase 1 포함 9스위트 17/17 테스트 전부 통과, `daytrace scan --root --profile work --json` 바이너리 실행 포함) 및 `npm pack --dry-run` (29파일, 22.3 kB).
+- **종료 기준**: 피처 브랜치를 머지 후 삭제한 합성 저장소에서 브랜치 행방(일반/squash/rebase/gh-pr/미머지/0-커밋/reflog)과 git-ignored 개인 문서 경로까지 정확히 복원하며 대상 저장소를 수정하지 않는다.
+
+Files:
+- `docs/IMPLEMENT.md` (modified)
+- `docs/REQUIREMENTS.md` (modified)
+- `src/cli.ts` (modified)
+- `src/collectors/docatlas.ts` (added)
+- `src/collectors/git.ts` (added)
+- `src/collectors/workspace.ts` (added)
+- `src/index.ts` (modified)
+- `test/git-collector.test.ts` (added)
 
 ## Phase 3 — 에이전트 3대장 네이티브 로그 파서 및 정제 대화(Tier 2) 추출기: planned
 
@@ -160,8 +170,8 @@ Refs: RQ-01, RQ-02, RQ-03, RQ-04, RQ-05, RQ-06, RQ-07, RQ-08, RQ-09, RQ-10, RQ-1
 
 이 프로젝트의 현재 인계는 이 블록 하나다. 이전 내용은 git 이력에 남는다.
 
-- **현재 상태 (2026-12-18)**: Phase 1(TypeScript 빌드·CLI 골격, 코어 스키마·`event_id`·필드별 병합·재귀 시크릿 마스킹·Append-only JSONL, 로컬 SQLite FTS5 `trigram` + 한국어 조사 스트리핑 검색 엔진) 구현 및 단위 테스트(13/13) 통과 완료.
-- **완료**: v0.1 기준 문서 확정(`95313c8`), Phase 0 기술 실증(`45d3e99`), Phase 0 리뷰 보완(`695fe34`), Phase 1 구현·검증.
-- **다음 단계**: Phase 1 리뷰 여부 확인 후 Phase 2(비침습 Git·`docatlas` 파일시스템 스캐너, 삭제 브랜치/`reflog` 추적기, 보안 프로필) 구현 착수.
+- **현재 상태 (2026-12-18)**: Phase 2(워크스페이스 탐색·보안 프로필, 비침습 Git 스캐너, 삭제 브랜치 6전략+`reflog` 추적, git-ignored `.docatlas/private/*` 파일시스템 스캔, `daytrace scan` CLI) 구현 및 검증(9스위트 17/17 통과) 완료.
+- **완료**: v0.1 기준 문서 확정(`95313c8`), Phase 0(`45d3e99`, 리뷰 보완 `695fe34`), Phase 1(`6a7592f`), Phase 2 구현·검증.
+- **다음 단계**: Phase 2 리뷰 여부 확인 후 Phase 3(에이전트 3대장 스트리밍 네이티브 로그 파서, Tier 2 Distiller `.json.gz`, 선택적 `wmux` 읽기 전용 보강) 구현 착수.
 - **차단 요소**: 없음.
-- **기준 커밋**: `695fe34` (Phase 1 커밋 반영 직전 기준).
+- **기준 커밋**: `6a7592f` (Phase 2 커밋 반영 직전 기준).

@@ -1,11 +1,11 @@
 # daytrace — 요구사항
 
-- 상태: Phase 1 구현 완료 (코어 스키마·로컬 SQLite FTS5·CLI 골격; Phase 2~7 예정)
+- 상태: Phase 2 구현 완료 (코어·SQLite FTS5·비침습 Git/`docatlas` 스캐너·삭제 브랜치 추적·`daytrace scan`; Phase 3~7 예정)
 - 갱신일: 2026-12-18
 - 프로젝트 이름: `daytrace`
 - GitHub 저장소: `superlucky84/daytrace` (public)
 - 문서 위치: `docs/REQUIREMENTS.md` — `daytrace` 프로젝트 전체 요구사항의 기준 문서
-- 관련 코드 범위: `bin/daytrace.js`, `src/cli.ts`, `src/core/`, `src/store/`, `test/` (Phase 1 구현됨; `collectors/`, `sync/`, `ai/`, `skills/`는 Phase 2~5 예정)
+- 관련 코드 범위: `bin/daytrace.js`, `src/cli.ts`, `src/core/`, `src/store/`, `src/collectors/workspace.ts`, `src/collectors/docatlas.ts`, `src/collectors/git.ts`, `test/` (Phase 1~2 구현됨; `collectors/agents/`, `sync/`, `ai/`, `skills/`는 Phase 3~5 예정)
 - 연결 문서: [설계 문서](DESIGN.md), [구현 계획](IMPLEMENT.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
 ## 1. 배경과 목적

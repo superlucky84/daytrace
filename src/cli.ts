@@ -1,6 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { scanWorkspaces } from './collectors/git.js';
+import {
+  detectEnvKind,
+  resolveDaytraceHome,
+  resolveDaytracePaths,
+  resolveOrCreateMachineId,
+} from './core/paths.js';
+import type {
+  DaytraceConfig,
+  SyncPolicy,
+  WorkspaceProfile,
+  WorkspaceRootConfig,
+} from './core/types.js';
+import { DaytraceStore } from './store/db.js';
 
 export interface CliIo {
   stdout: (chunk: string) => void;
@@ -15,7 +29,6 @@ const DEFAULT_IO: CliIo = {
 const PLANNED_COMMANDS: Record<string, string> = {
   init: 'Phase 4',
   doctor: 'Phase 4',
-  scan: 'Phase 2',
   sync: 'Phase 4',
   capture: 'Phase 5',
   recent: 'Phase 5',
@@ -27,6 +40,8 @@ const PLANNED_COMMANDS: Record<string, string> = {
   skill: 'Phase 5',
   schedule: 'Phase 5',
 };
+
+const ALL_COMMANDS = ['scan', ...Object.keys(PLANNED_COMMANDS)];
 
 export function readPackageVersion(): string {
   let dir = path.dirname(fileURLToPath(import.meta.url));
@@ -59,10 +74,13 @@ export function formatHelp(version: string): string {
     '  daytrace --version | -v',
     '  daytrace --help | -h',
     '',
-    'Commands (v0.1 roadmap):',
+    'Implemented commands:',
+    '  scan [--root <dir>] [--profile personal|work] [--policy full|summary-only|local-only] [--gh-pr]',
+    '                      Incrementally scan Git repos, deleted branches, and docatlas docs',
+    '',
+    'Planned commands (v0.1 roadmap):',
     '  init                Register workspaces and connect <user>/daytrace-store (Phase 4)',
     '  doctor              Check gh auth, store repo access, agent logs, and outbox (Phase 4)',
-    '  scan                Incrementally scan Git, docatlas docs, and 3-agent logs (Phase 2-3)',
     '  sync                Sync local events & catalog with <user>/daytrace-store (Phase 4)',
     '  capture             One-shot scan + distill + sync for cloud/manual checkpoints (Phase 5)',
     '  recent              List recent active/merged workstreams (Phase 5)',
@@ -82,9 +100,101 @@ export function formatHelp(version: string): string {
   ].join('\n');
 }
 
+function parseFlagValues(argv: readonly string[], flag: string): string[] {
+  const values: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] ?? '';
+    if (arg === flag && i + 1 < argv.length) {
+      values.push(argv[i + 1] ?? '');
+      i++;
+    } else if (arg.startsWith(`${flag}=`)) {
+      values.push(arg.slice(flag.length + 1));
+    }
+  }
+  return values;
+}
+
+function handleScanCommand(argv: readonly string[], jsonMode: boolean, io: CliIo): number {
+  const roots = parseFlagValues(argv, '--root');
+  const profileRaw = parseFlagValues(argv, '--profile')[0];
+  const policyRaw = parseFlagValues(argv, '--policy')[0];
+  const enableGhPr = argv.includes('--gh-pr');
+
+  if (profileRaw && profileRaw !== 'personal' && profileRaw !== 'work') {
+    const msg = `Invalid --profile "${profileRaw}". Expected "personal" or "work".`;
+    if (jsonMode) io.stdout(JSON.stringify({ ok: false, error: 'invalid_argument', message: msg }) + '\n');
+    else io.stderr(`daytrace: ${msg}\n`);
+    return 1;
+  }
+  if (policyRaw && policyRaw !== 'full' && policyRaw !== 'summary-only' && policyRaw !== 'local-only') {
+    const msg = `Invalid --policy "${policyRaw}". Expected "full", "summary-only", or "local-only".`;
+    if (jsonMode) io.stdout(JSON.stringify({ ok: false, error: 'invalid_argument', message: msg }) + '\n');
+    else io.stderr(`daytrace: ${msg}\n`);
+    return 1;
+  }
+
+  const profile: WorkspaceProfile = (profileRaw as WorkspaceProfile | undefined) ?? 'personal';
+  const policy = policyRaw as SyncPolicy | undefined;
+
+  const paths = resolveDaytracePaths(resolveDaytraceHome());
+  const machineId = resolveOrCreateMachineId(paths);
+  const env = detectEnvKind();
+
+  let workspaces: WorkspaceRootConfig[] = [];
+  if (roots.length > 0) {
+    workspaces = roots.map((r) => ({ path: path.resolve(r), profile, policy }));
+  } else if (fs.existsSync(paths.configPath)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(paths.configPath, 'utf8')) as Partial<DaytraceConfig>;
+      if (Array.isArray(cfg.workspaces) && cfg.workspaces.length > 0) {
+        workspaces = cfg.workspaces;
+      }
+    } catch {
+      // Fallback to cwd below
+    }
+  }
+  if (workspaces.length === 0) {
+    workspaces = [{ path: process.cwd(), profile, policy }];
+  }
+
+  const store = new DaytraceStore(paths.dbPath);
+  try {
+    const repos = scanWorkspaces({
+      store,
+      workspaces,
+      machineId,
+      env,
+      enableGhPrLookup: enableGhPr,
+    });
+
+    if (jsonMode) {
+      io.stdout(
+        JSON.stringify({
+          ok: true,
+          command: 'scan',
+          machine_id: machineId,
+          env,
+          repos_scanned: repos.length,
+          repos,
+        }) + '\n',
+      );
+    } else {
+      io.stdout(`Scanned ${repos.length} git repo(s) [machine=${machineId}, env=${env}]:\n`);
+      for (const r of repos) {
+        io.stdout(
+          `  - ${r.repo_id} (${r.policy}): ${r.active_branches.length} active, ${r.deleted_branches.length} deleted, ${r.docs_found} docs (+${r.events_inserted} events)\n`,
+        );
+      }
+    }
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
 export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): Promise<number> {
   const jsonMode = argv.includes('--json');
-  const positional = argv.filter((arg) => !arg.startsWith('-'));
+  const firstPositional = argv.find((arg) => !arg.startsWith('-')) ?? '';
   const version = readPackageVersion();
 
   if (argv.includes('--version') || argv.includes('-v')) {
@@ -96,13 +206,13 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     return 0;
   }
 
-  if (argv.length === 0 || argv.includes('--help') || argv.includes('-h') || positional[0] === 'help') {
+  if (argv.length === 0 || argv.includes('--help') || argv.includes('-h') || firstPositional === 'help') {
     if (jsonMode) {
       io.stdout(
         JSON.stringify({
           name: 'daytrace',
           version,
-          commands: Object.keys(PLANNED_COMMANDS),
+          commands: ALL_COMMANDS,
         }) + '\n',
       );
     } else {
@@ -111,20 +221,25 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     return 0;
   }
 
-  const command = positional[0] ?? '';
-  const plannedPhase = PLANNED_COMMANDS[command];
+  if (firstPositional === 'scan') {
+    return handleScanCommand(argv.slice(1), jsonMode, io);
+  }
+
+  const plannedPhase = PLANNED_COMMANDS[firstPositional];
   if (plannedPhase) {
     if (jsonMode) {
       io.stdout(
         JSON.stringify({
           ok: false,
           error: 'not_implemented',
-          command,
+          command: firstPositional,
           planned_phase: plannedPhase,
         }) + '\n',
       );
     } else {
-      io.stderr(`daytrace: command "${command}" is planned for ${plannedPhase} and not implemented yet.\n`);
+      io.stderr(
+        `daytrace: command "${firstPositional}" is planned for ${plannedPhase} and not implemented yet.\n`,
+      );
     }
     return 2;
   }
@@ -134,11 +249,13 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
       JSON.stringify({
         ok: false,
         error: 'unknown_command',
-        command: command || argv[0],
+        command: firstPositional || argv[0],
       }) + '\n',
     );
   } else {
-    io.stderr(`daytrace: unknown command "${command || argv[0]}". Run "daytrace --help" for usage.\n`);
+    io.stderr(
+      `daytrace: unknown command "${firstPositional || argv[0]}". Run "daytrace --help" for usage.\n`,
+    );
   }
   return 1;
 }
