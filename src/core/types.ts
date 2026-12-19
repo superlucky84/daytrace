@@ -1,0 +1,148 @@
+export type EnvKind = 'local' | 'cloud';
+
+export type SyncPolicy = 'full' | 'summary-only' | 'local-only';
+
+export type WorkspaceProfile = 'personal' | 'work';
+
+export type AgentProvider = 'claude' | 'codex' | 'antigravity';
+
+export type EventKind =
+  | 'git_commit'
+  | 'branch_seen'
+  | 'branch_merged'
+  | 'branch_deleted'
+  | 'doc_touched'
+  | 'agent_session'
+  | 'checkpoint';
+
+export interface EventRefs {
+  commit_sha?: string;
+  head_sha?: string;
+  last_head_sha?: string;
+  merged_sha?: string;
+  merged_pr?: number;
+  rel_path?: string;
+  content_hash?: string;
+  mtime_bucket?: number;
+  provider?: AgentProvider;
+  session_id?: string;
+  turn_range?: string;
+  end_offset?: number;
+  transcript_ref?: string;
+  wmux_tower?: string;
+  touched_files?: string[];
+  [key: string]: unknown;
+}
+
+export interface DaytraceEventInput {
+  machine_id: string;
+  env: EnvKind;
+  ts: string;
+  kind: EventKind;
+  repo_id: string;
+  branch?: string;
+  summary: string;
+  tags?: string[];
+  refs?: EventRefs;
+}
+
+export interface DaytraceEvent extends DaytraceEventInput {
+  event_id: string;
+  tags: string[];
+  refs: EventRefs;
+}
+
+export type BranchState = 'active' | 'merged_deleted' | 'deleted_unmerged';
+
+export interface BranchRecord {
+  repo_id: string;
+  name: string;
+  state: BranchState;
+  merged_pr?: number;
+  merged_sha?: string;
+  last_head_sha?: string;
+  last_seen_at: number;
+}
+
+export type DocKind = 'shared' | 'private';
+
+export interface DocLink {
+  repo_id: string;
+  rel_path: string;
+  kind: DocKind;
+  mtime_ms?: number;
+}
+
+export interface SessionRef {
+  provider: AgentProvider;
+  session_id: string;
+  transcript_ref?: string;
+  wmux_tower?: string;
+  last_seen_at?: number;
+}
+
+export type WorkstreamStatus = 'active' | 'merged' | 'paused' | 'archived';
+
+export interface Workstream {
+  workstream_id: string;
+  title: string;
+  status: WorkstreamStatus;
+  summary: string;
+  open_items: string[];
+  tags: string[];
+  repos: string[];
+  branches: BranchRecord[];
+  docs: DocLink[];
+  sessions: SessionRef[];
+  last_activity_at: number;
+}
+
+export interface WorkstreamCatalog {
+  schema_version: number;
+  updated_at: number;
+  workstreams: Workstream[];
+}
+
+export interface MachinePathRecord {
+  machine_id: string;
+  repo_id: string;
+  local_path: string;
+  updated_at: number;
+}
+
+export interface ScanCursorRecord {
+  file_path: string;
+  inode: string;
+  byte_offset: number;
+  mtime_ms: number;
+  meta_json: Record<string, unknown>;
+}
+
+export interface OutboxItem {
+  id: string;
+  kind: 'event' | 'transcript' | 'workstream';
+  payload_json: string;
+  created_at: number;
+  retry_count: number;
+  last_error?: string;
+}
+
+export interface SearchResult {
+  workstream: Workstream;
+  score: number;
+  matched_tokens: string[];
+}
+
+export interface WorkspaceRootConfig {
+  path: string;
+  profile: WorkspaceProfile;
+  policy?: SyncPolicy;
+}
+
+export interface DaytraceConfig {
+  schema_version: number;
+  machine_id: string;
+  store_repo?: string;
+  workspaces: WorkspaceRootConfig[];
+  ai_provider?: AgentProvider;
+}

@@ -1,0 +1,432 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { mergeWorkstream } from '../core/merge.js';
+import type {
+  DaytraceEvent,
+  MachinePathRecord,
+  OutboxItem,
+  ScanCursorRecord,
+  SearchResult,
+  Workstream,
+} from '../core/types.js';
+import { searchWorkstreams, type SearchOptions } from './search.js';
+
+export interface UpsertEventsResult {
+  inserted: number;
+  skipped: number;
+}
+
+export interface EventQueryFilter {
+  repo_id?: string;
+  machine_id?: string;
+  kind?: string;
+  since_ts?: string;
+  limit?: number;
+}
+
+const SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS events (
+    event_id TEXT PRIMARY KEY,
+    machine_id TEXT NOT NULL,
+    env TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    repo_id TEXT NOT NULL,
+    branch TEXT,
+    summary TEXT NOT NULL,
+    tags_json TEXT NOT NULL,
+    refs_json TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_events_repo_ts ON events(repo_id, ts DESC);
+  CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC);
+
+  CREATE TABLE IF NOT EXISTS workstreams (
+    workstream_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    tags_text TEXT NOT NULL,
+    repos_text TEXT NOT NULL,
+    branches_text TEXT NOT NULL,
+    docs_text TEXT NOT NULL,
+    last_activity_at INTEGER NOT NULL,
+    payload_json TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_workstreams_activity ON workstreams(last_activity_at DESC);
+
+  CREATE VIRTUAL TABLE IF NOT EXISTS workstreams_fts USING fts5(
+    workstream_id UNINDEXED,
+    title,
+    summary,
+    tags_text,
+    repos_text,
+    branches_text,
+    docs_text,
+    tokenize='trigram'
+  );
+
+  CREATE TABLE IF NOT EXISTS machine_paths (
+    machine_id TEXT NOT NULL,
+    repo_id TEXT NOT NULL,
+    local_path TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (machine_id, repo_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS scan_cursors (
+    file_path TEXT PRIMARY KEY,
+    inode TEXT NOT NULL,
+    byte_offset INTEGER NOT NULL,
+    mtime_ms INTEGER NOT NULL,
+    meta_json TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS outbox (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_outbox_created ON outbox(created_at ASC);
+`;
+
+function workstreamIndexFields(ws: Workstream): {
+  tagsText: string;
+  reposText: string;
+  branchesText: string;
+  docsText: string;
+} {
+  return {
+    tagsText: ws.tags.join(' '),
+    reposText: ws.repos.join(' '),
+    branchesText: ws.branches.map((b) => b.name).join(' '),
+    docsText: ws.docs.map((d) => d.rel_path).join(' '),
+  };
+}
+
+export class DaytraceStore {
+  readonly db: DatabaseSync;
+  readonly dbPath: string;
+
+  constructor(dbPath: string = ':memory:') {
+    this.dbPath = dbPath;
+    if (dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    }
+    this.db = new DatabaseSync(dbPath);
+    if (dbPath !== ':memory:') {
+      this.db.exec('PRAGMA journal_mode = WAL;');
+    }
+    this.db.exec('PRAGMA foreign_keys = ON;');
+    this.db.exec(SCHEMA_SQL);
+    this.db
+      .prepare(`INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1')`)
+      .run();
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  upsertEvents(events: readonly DaytraceEvent[]): UpsertEventsResult {
+    if (events.length === 0) return { inserted: 0, skipped: 0 };
+
+    const stmt = this.db.prepare(`
+      INSERT OR IGNORE INTO events (
+        event_id, machine_id, env, ts, kind, repo_id, branch, summary, tags_json, refs_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    let inserted = 0;
+    let skipped = 0;
+    this.db.exec('BEGIN');
+    try {
+      for (const ev of events) {
+        const res = stmt.run(
+          ev.event_id,
+          ev.machine_id,
+          ev.env,
+          ev.ts,
+          ev.kind,
+          ev.repo_id,
+          ev.branch ?? null,
+          ev.summary,
+          JSON.stringify(ev.tags ?? []),
+          JSON.stringify(ev.refs ?? {}),
+        );
+        if (Number(res.changes) > 0) inserted++;
+        else skipped++;
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return { inserted, skipped };
+  }
+
+  getEvents(filter: EventQueryFilter = {}): DaytraceEvent[] {
+    const conds: string[] = [];
+    const params: (string | number)[] = [];
+
+    if (filter.repo_id) {
+      conds.push('repo_id = ?');
+      params.push(filter.repo_id);
+    }
+    if (filter.machine_id) {
+      conds.push('machine_id = ?');
+      params.push(filter.machine_id);
+    }
+    if (filter.kind) {
+      conds.push('kind = ?');
+      params.push(filter.kind);
+    }
+    if (filter.since_ts) {
+      conds.push('ts >= ?');
+      params.push(filter.since_ts);
+    }
+
+    const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
+    const limitClause = filter.limit ? 'LIMIT ?' : '';
+    if (filter.limit) params.push(filter.limit);
+
+    const rows = this.db
+      .prepare(`SELECT * FROM events ${where} ORDER BY ts DESC, event_id ASC ${limitClause}`)
+      .all(...params) as unknown as Array<{
+      event_id: string;
+      machine_id: string;
+      env: 'local' | 'cloud';
+      ts: string;
+      kind: DaytraceEvent['kind'];
+      repo_id: string;
+      branch: string | null;
+      summary: string;
+      tags_json: string;
+      refs_json: string;
+    }>;
+
+    return rows.map((r) => ({
+      event_id: r.event_id,
+      machine_id: r.machine_id,
+      env: r.env,
+      ts: r.ts,
+      kind: r.kind,
+      repo_id: r.repo_id,
+      branch: r.branch ?? undefined,
+      summary: r.summary,
+      tags: JSON.parse(r.tags_json) as string[],
+      refs: JSON.parse(r.refs_json) as DaytraceEvent['refs'],
+    }));
+  }
+
+  getWorkstream(workstreamId: string): Workstream | null {
+    const row = this.db
+      .prepare('SELECT payload_json FROM workstreams WHERE workstream_id = ?')
+      .get(workstreamId) as { payload_json: string } | undefined;
+    return row ? (JSON.parse(row.payload_json) as Workstream) : null;
+  }
+
+  upsertWorkstream(incoming: Workstream): Workstream {
+    const existing = this.getWorkstream(incoming.workstream_id);
+    const merged = existing ? mergeWorkstream(existing, incoming) : incoming;
+    const idx = workstreamIndexFields(merged);
+
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(`
+          INSERT INTO workstreams (
+            workstream_id, title, status, summary,
+            tags_text, repos_text, branches_text, docs_text,
+            last_activity_at, payload_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(workstream_id) DO UPDATE SET
+            title = excluded.title,
+            status = excluded.status,
+            summary = excluded.summary,
+            tags_text = excluded.tags_text,
+            repos_text = excluded.repos_text,
+            branches_text = excluded.branches_text,
+            docs_text = excluded.docs_text,
+            last_activity_at = excluded.last_activity_at,
+            payload_json = excluded.payload_json
+        `)
+        .run(
+          merged.workstream_id,
+          merged.title,
+          merged.status,
+          merged.summary,
+          idx.tagsText,
+          idx.reposText,
+          idx.branchesText,
+          idx.docsText,
+          merged.last_activity_at,
+          JSON.stringify(merged),
+        );
+
+      this.db
+        .prepare('DELETE FROM workstreams_fts WHERE workstream_id = ?')
+        .run(merged.workstream_id);
+
+      this.db
+        .prepare(`
+          INSERT INTO workstreams_fts (
+            workstream_id, title, summary, tags_text, repos_text, branches_text, docs_text
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          merged.workstream_id,
+          merged.title,
+          merged.summary,
+          idx.tagsText,
+          idx.reposText,
+          idx.branchesText,
+          idx.docsText,
+        );
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return merged;
+  }
+
+  listWorkstreams(limit: number = 50): Workstream[] {
+    const rows = this.db
+      .prepare('SELECT payload_json FROM workstreams ORDER BY last_activity_at DESC LIMIT ?')
+      .all(limit) as unknown as Array<{ payload_json: string }>;
+    return rows.map((r) => JSON.parse(r.payload_json) as Workstream);
+  }
+
+  search(rawQuery: string, options?: SearchOptions): SearchResult[] {
+    return searchWorkstreams(this.db, rawQuery, options);
+  }
+
+  setMachinePath(record: MachinePathRecord): void {
+    this.db
+      .prepare(`
+        INSERT INTO machine_paths (machine_id, repo_id, local_path, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(machine_id, repo_id) DO UPDATE SET
+          local_path = excluded.local_path,
+          updated_at = excluded.updated_at
+      `)
+      .run(record.machine_id, record.repo_id, record.local_path, record.updated_at);
+  }
+
+  resolveMachinePath(machineId: string, repoId: string): string | null {
+    const row = this.db
+      .prepare('SELECT local_path FROM machine_paths WHERE machine_id = ? AND repo_id = ?')
+      .get(machineId, repoId) as { local_path: string } | undefined;
+    return row ? row.local_path : null;
+  }
+
+  listMachinePaths(machineId?: string): MachinePathRecord[] {
+    const rows = machineId
+      ? (this.db
+          .prepare('SELECT * FROM machine_paths WHERE machine_id = ? ORDER BY repo_id ASC')
+          .all(machineId) as unknown as MachinePathRecord[])
+      : (this.db
+          .prepare('SELECT * FROM machine_paths ORDER BY machine_id ASC, repo_id ASC')
+          .all() as unknown as MachinePathRecord[]);
+    return rows;
+  }
+
+  getScanCursor(filePath: string): ScanCursorRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM scan_cursors WHERE file_path = ?')
+      .get(filePath) as
+      | {
+          file_path: string;
+          inode: string;
+          byte_offset: number;
+          mtime_ms: number;
+          meta_json: string;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      file_path: row.file_path,
+      inode: row.inode,
+      byte_offset: Number(row.byte_offset),
+      mtime_ms: Number(row.mtime_ms),
+      meta_json: JSON.parse(row.meta_json) as Record<string, unknown>,
+    };
+  }
+
+  setScanCursor(cursor: ScanCursorRecord): void {
+    this.db
+      .prepare(`
+        INSERT INTO scan_cursors (file_path, inode, byte_offset, mtime_ms, meta_json)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(file_path) DO UPDATE SET
+          inode = excluded.inode,
+          byte_offset = excluded.byte_offset,
+          mtime_ms = excluded.mtime_ms,
+          meta_json = excluded.meta_json
+      `)
+      .run(
+        cursor.file_path,
+        cursor.inode,
+        cursor.byte_offset,
+        cursor.mtime_ms,
+        JSON.stringify(cursor.meta_json ?? {}),
+      );
+  }
+
+  enqueueOutbox(item: OutboxItem): void {
+    this.db
+      .prepare(`
+        INSERT INTO outbox (id, kind, payload_json, created_at, retry_count, last_error)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          retry_count = excluded.retry_count,
+          last_error = excluded.last_error
+      `)
+      .run(
+        item.id,
+        item.kind,
+        item.payload_json,
+        item.created_at,
+        item.retry_count,
+        item.last_error ?? null,
+      );
+  }
+
+  listOutbox(): OutboxItem[] {
+    const rows = this.db
+      .prepare('SELECT * FROM outbox ORDER BY created_at ASC')
+      .all() as unknown as Array<{
+      id: string;
+      kind: OutboxItem['kind'];
+      payload_json: string;
+      created_at: number;
+      retry_count: number;
+      last_error: string | null;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      payload_json: r.payload_json,
+      created_at: Number(r.created_at),
+      retry_count: Number(r.retry_count),
+      last_error: r.last_error ?? undefined,
+    }));
+  }
+
+  removeOutbox(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM outbox WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+}

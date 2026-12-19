@@ -1,6 +1,6 @@
 # daytrace — 구현 계획
 
-- 상태: Phase 0 기술 실증 완료 (Phase 1 구현 준비 완료)
+- 상태: Phase 1 구현 완료 (Phase 2 구현 준비 완료)
 - 갱신일: 2026-12-18
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -35,19 +35,42 @@ Files:
 - `spikes/phase0/03-deleted-branch-recovery.mjs` (added)
 - `spikes/phase0/04-gh-api-optimistic-lock.mjs` (added)
 
-## Phase 1 — 코어 스키마, 로컬 SQLite FTS5 저장소 및 Append-only 이벤트 엔진: planned
+## Phase 1 — 코어 스키마, 로컬 SQLite FTS5 저장소 및 Append-only 이벤트 엔진: done
 
 Refs: RQ-01, RQ-10, RQ-14, RQ-15, RQ-16, DC-01, DC-04, DC-06, DC-07, DC-08, DC-12, M-01
 
 - **진입 조건**: Phase 0 종료 및 리뷰 계약 반영 완료 (`DC-08` `src/*.ts -> tsc -> dist/*.js`, `engines.node >= 22.5.0`).
 - **구현 체크리스트**:
-  - [ ] `.gitignore`, `package.json`(`engines.node >= 22.5.0`, `"files"` 화이트리스트로 `spikes/`·`docs/evidence/` 제외, `build`/`typecheck`/`test`/`check` 스크립트), `tsconfig.json`, `bin/daytrace.js`, `src/cli.ts`(`--version`, `--help`, 순수 `--json` stdout)를 구성한다.
-  - [ ] `DAYTRACE_HOME`·`machine_id` 정책(`src/core/paths.ts`), `RepoIdentity`/`MachinePath`/`Event`/`Workstream` 타입(`src/core/types.ts`), 이벤트 종류별 결정론적 `event_id` 해시(`src/core/event-id.ts`, `branch_seen` 중복 폭증 방지 포함)를 구현한다.
-  - [ ] 동일 `workstream_id` 필드별 합집합 병합(`src/core/merge.ts`), Append-only JSONL 멱등 병합(`src/core/jsonl.ts`), 재귀 시크릿 마스킹(`src/core/redaction.ts` — `ghp_`/`github_pat_`/`sk-`/`Bearer`/JWT/AWS/`.env`/tool 인자)을 구현한다.
-  - [ ] 로컬 SQLite(`node:sqlite`) 초기화(`src/store/db.ts` — `events`/`workstreams`/`workstreams_fts` `trigram`/`machine_paths`/`scan_cursors` `meta_json`/`outbox`) 및 멱등 upsert를 구현한다.
-  - [ ] 한국어 조사·어미 스트리핑 + FTS5 `trigram` + 2글자 `LIKE ... ESCAPE '\\'` `OR` 전체 컬럼 보조 매칭 + 시간 감쇠가 결합된 1단계 검색 엔진(`src/store/search.ts`)을 구현한다.
-- **기준 검증**: `npm run typecheck`, `npm run build`, `npm test` (스키마·`event_id`·동일 ID 필드별 병합·JSONL 멱등 병합·FTS5 조사 포함 한글 검색·LIKE 와일드카드 이스케이프·시크릿 마스킹·CLI 단위 테스트), `npm pack --dry-run` 통과.
+  - [x] `.gitignore`, `package.json`(`engines.node >= 22.5.0`, `"files"` 화이트리스트로 `spikes/`·`docs/evidence/` 제외, `build`/`typecheck`/`test`/`check` 스크립트), `tsconfig.json`, `bin/daytrace.js`, `src/cli.ts`(`--version`, `--help`, 순수 `--json` stdout)를 구성한다.
+  - [x] `DAYTRACE_HOME`·`machine_id` 정책(`src/core/paths.ts`), `RepoIdentity`/`MachinePath`/`Event`/`Workstream` 타입(`src/core/types.ts`), 이벤트 종류별 결정론적 `event_id` 해시(`src/core/event-id.ts`, `branch_seen` 중복 폭증 방지 포함)를 구현한다.
+  - [x] 동일 `workstream_id` 필드별 합집합 병합(`src/core/merge.ts`), Append-only JSONL 멱등 병합(`src/core/jsonl.ts`), 재귀 시크릿 마스킹(`src/core/redaction.ts` — `ghp_`/`github_pat_`/`sk-`/`Bearer`/JWT/AWS/`.env`/tool 인자)을 구현한다.
+  - [x] 로컬 SQLite(`node:sqlite`) 초기화(`src/store/db.ts` — `events`/`workstreams`/`workstreams_fts` `trigram`/`machine_paths`/`scan_cursors` `meta_json`/`outbox`) 및 멱등 upsert를 구현한다.
+  - [x] 한국어 조사·어미 스트리핑 + FTS5 `trigram` + 2글자 `LIKE ... ESCAPE '\\'` `OR` 전체 컬럼 보조 매칭 + 시간 감쇠가 결합된 1단계 검색 엔진(`src/store/search.ts`)을 구현한다.
+- **기준 검증**: `npm run check` (`tsc --noEmit` + `tsc` 빌드 + `node --test` 7스위트 13테스트 전부 통과, 310ms) 및 `npm pack --dry-run` (23파일, 12.3 kB, `spikes/`·`docs/evidence/` 제외, 런타임 의존성 0개).
 - **종료 기준**: 네이티브 빌드 없이 `tsc` 빌드 및 CLI가 실행되고, 합성 이벤트 JSONL 반복 병합 및 한국어 조사 포함 FTS5 검색이 통과한다.
+
+Files:
+- `.gitignore` (added)
+- `bin/daytrace.js` (added)
+- `docs/IMPLEMENT.md` (modified)
+- `docs/REQUIREMENTS.md` (modified)
+- `package-lock.json` (added)
+- `package.json` (added)
+- `src/cli.ts` (added)
+- `src/core/event-id.ts` (added)
+- `src/core/jsonl.ts` (added)
+- `src/core/merge.ts` (added)
+- `src/core/paths.ts` (added)
+- `src/core/redaction.ts` (added)
+- `src/core/types.ts` (added)
+- `src/index.ts` (added)
+- `src/store/db.ts` (added)
+- `src/store/search.ts` (added)
+- `test/cli.test.ts` (added)
+- `test/core.test.ts` (added)
+- `test/store.test.ts` (added)
+- `tsconfig.json` (added)
+- `tsconfig.test.json` (added)
 
 ## Phase 2 — 비침습 Git·`docatlas` 스캐너 및 삭제 브랜치 추적기: planned
 
@@ -137,8 +160,8 @@ Refs: RQ-01, RQ-02, RQ-03, RQ-04, RQ-05, RQ-06, RQ-07, RQ-08, RQ-09, RQ-10, RQ-1
 
 이 프로젝트의 현재 인계는 이 블록 하나다. 이전 내용은 git 이력에 남는다.
 
-- **현재 상태 (2026-12-18)**: Phase 0 기술 실증 및 리뷰(`doc-driven-reviewer-v1`) 지적 사항 반영 완료. Phase 1 구현 착수 직전.
-- **완료**: v0.1 기준 문서 확정(`95313c8`), Phase 0 기술 실증(`45d3e99`), 리뷰 High/Medium 계약 보완 및 보강 스파이크 재검증.
-- **다음 단계**: Phase 1(TypeScript 빌드·CLI 골격, 코어 스키마·`event_id`·필드별 병합·시크릿 마스킹, 로컬 SQLite FTS5 저장소 및 한국어 조사 스트리핑 검색 엔진) 구현.
+- **현재 상태 (2026-12-18)**: Phase 1(TypeScript 빌드·CLI 골격, 코어 스키마·`event_id`·필드별 병합·재귀 시크릿 마스킹·Append-only JSONL, 로컬 SQLite FTS5 `trigram` + 한국어 조사 스트리핑 검색 엔진) 구현 및 단위 테스트(13/13) 통과 완료.
+- **완료**: v0.1 기준 문서 확정(`95313c8`), Phase 0 기술 실증(`45d3e99`), Phase 0 리뷰 보완(`695fe34`), Phase 1 구현·검증.
+- **다음 단계**: Phase 1 리뷰 여부 확인 후 Phase 2(비침습 Git·`docatlas` 파일시스템 스캐너, 삭제 브랜치/`reflog` 추적기, 보안 프로필) 구현 착수.
 - **차단 요소**: 없음.
-- **기준 커밋**: `45d3e99` (리뷰 보완 커밋 반영 직전 기준).
+- **기준 커밋**: `695fe34` (Phase 1 커밋 반영 직전 기준).

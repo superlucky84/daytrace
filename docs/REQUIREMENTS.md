@@ -1,11 +1,11 @@
 # daytrace — 요구사항
 
-- 상태: v0.1 요구사항·설계 결정 확정 (계획 완료, 구현 전)
+- 상태: Phase 1 구현 완료 (코어 스키마·로컬 SQLite FTS5·CLI 골격; Phase 2~7 예정)
 - 갱신일: 2026-12-18
 - 프로젝트 이름: `daytrace`
 - GitHub 저장소: `superlucky84/daytrace` (public)
 - 문서 위치: `docs/REQUIREMENTS.md` — `daytrace` 프로젝트 전체 요구사항의 기준 문서
-- 관련 코드 범위: 아직 구현 전 (후보 구조는 [설계 문서](DESIGN.md)의 모듈 경계 참조)
+- 관련 코드 범위: `bin/daytrace.js`, `src/cli.ts`, `src/core/`, `src/store/`, `test/` (Phase 1 구현됨; `collectors/`, `sync/`, `ai/`, `skills/`는 Phase 2~5 예정)
 - 연결 문서: [설계 문서](DESIGN.md), [구현 계획](IMPLEMENT.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
 ## 1. 배경과 목적
