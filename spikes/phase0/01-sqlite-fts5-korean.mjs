@@ -1,4 +1,5 @@
-// Phase 0 Spike 1: Node 22 built-in node:sqlite + FTS5 trigram Korean search & latency benchmark.
+// Phase 0 Spike 1 (hardened): Node 22 node:sqlite + FTS5 trigram + Korean particle stripping
+// + 2-char OR fallback (with LIKE wildcard escaping, ORDER BY recency, all columns).
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
@@ -27,6 +28,15 @@ db.exec(`
     docs,
     tokenize='trigram'
   );
+
+  CREATE TABLE events (
+    event_id TEXT PRIMARY KEY,
+    workstream_id TEXT NOT NULL,
+    ts_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    summary TEXT NOT NULL
+  );
+  CREATE INDEX idx_events_ws_ts ON events(workstream_id, ts_ms DESC);
 `);
 
 const insertWs = db.prepare(`
@@ -36,6 +46,10 @@ const insertWs = db.prepare(`
 const insertFts = db.prepare(`
   INSERT INTO workstreams_fts (id, title, summary, tags, repos, branches, docs)
   VALUES (?, ?, ?, ?, ?, ?, ?)
+`);
+const insertEvent = db.prepare(`
+  INSERT INTO events (event_id, workstream_id, ts_ms, kind, summary)
+  VALUES (?, ?, ?, ?, ?)
 `);
 
 const now = Date.now();
@@ -56,7 +70,7 @@ const curated = [
     id: 'ws-auth-refresh',
     title: '로그인 세션 토큰 갱신 race condition 수정',
     summary: '로그인에서 동시에 만료된 리프레시 토큰을 갱신할 때 중복 로그아웃되던 버그를 단일 flight lock으로 해결했다.',
-    tags: '로그인 auth token refresh session race',
+    tags: '로그인 auth token refresh session race 레이스',
     repos: 'github.com/acme/auth-gateway',
     branches: 'fix/token-refresh-race',
     docs: 'docs/REQUIREMENTS.md docs/DESIGN.md',
@@ -74,22 +88,6 @@ const curated = [
   },
 ];
 
-// Populate 400 workstreams + 10,000 events table to validate scale
-db.exec(`
-  CREATE TABLE events (
-    event_id TEXT PRIMARY KEY,
-    workstream_id TEXT NOT NULL,
-    ts_ms INTEGER NOT NULL,
-    kind TEXT NOT NULL,
-    summary TEXT NOT NULL
-  );
-  CREATE INDEX idx_events_ws_ts ON events(workstream_id, ts_ms DESC);
-`);
-const insertEvent = db.prepare(`
-  INSERT INTO events (event_id, workstream_id, ts_ms, kind, summary)
-  VALUES (?, ?, ?, ?, ?)
-`);
-
 const tSeedStart = performance.now();
 db.exec('BEGIN');
 for (const ws of curated) {
@@ -106,8 +104,8 @@ for (let i = 0; i < 397; i++) {
   const [title, summary, tags] = sampleTopics[i % sampleTopics.length];
   const id = `ws-synth-${i}`;
   const ts = now - ((i % 365) + 1) * dayMs;
-  insertWs.run(id, `${title} #${i}`, `${summary} (케이스 ${i})`, tags, `github.com/acme/service-${i % 12}`, `feat/task-${i}`, `docs/IMPLEMENT.md`, ts);
-  insertFts.run(id, `${title} #${i}`, `${summary} (케이스 ${i})`, tags, `github.com/acme/service-${i % 12}`, `feat/task-${i}`, `docs/IMPLEMENT.md`);
+  insertWs.run(id, `${title} #${i}`, `${summary} (케이스 ${i})`, tags, `github.com/acme/service-${i % 12}`, `feat/task-${i}`, 'docs/IMPLEMENT.md', ts);
+  insertFts.run(id, `${title} #${i}`, `${summary} (케이스 ${i})`, tags, `github.com/acme/service-${i % 12}`, `feat/task-${i}`, 'docs/IMPLEMENT.md');
 }
 for (let i = 0; i < 10000; i++) {
   const wsId = i < 30 ? curated[i % curated.length].id : `ws-synth-${i % 397}`;
@@ -116,66 +114,86 @@ for (let i = 0; i < 10000; i++) {
 db.exec('COMMIT');
 const seedMs = performance.now() - tSeedStart;
 
-// FTS5 trigram query helper: split tokens (>=3 chars use trigram MATCH; 2-char Korean fallback via LIKE/tags)
-function buildTrigramQuery(raw) {
-  const tokens = raw
+const KO_SUFFIXES = [
+  '에서는', '에서도', '으로는', '으로도', '이라는', '이라고', '하던', '했던', '했던거', '하던거',
+  '에서', '으로', '에게', '부터', '까지', '처럼', '보다', '하고', '이랑',
+  '은', '는', '이', '가', '을', '를', '에', '의', '도', '만', '로', '와', '과',
+];
+
+function stripKoreanSuffix(token) {
+  for (const s of KO_SUFFIXES) {
+    if (token.endsWith(s) && [...token].length - [...s].length >= 2) {
+      return token.slice(0, token.length - s.length);
+    }
+  }
+  return token;
+}
+
+function escapeLike(str) {
+  return str.replace(/[\\%_]/g, '\\$&');
+}
+
+function expandTokens(raw) {
+  const rawTokens = raw
     .trim()
     .split(/\s+/)
-    .map((t) => t.replace(/["'*()]/g, ''))
-    .filter((t) => t.length >= 2);
-  const trigramTokens = tokens.filter((t) => [...t].length >= 3);
-  const shortTokens = tokens.filter((t) => [...t].length === 2);
-  return { trigramTokens, shortTokens };
+    .map((t) => t.replace(/["'*()?,!]/g, ''))
+    .filter((t) => [...t].length >= 2);
+  const set = new Set();
+  for (const t of rawTokens) {
+    set.add(t);
+    const stem = stripKoreanSuffix(t);
+    if ([...stem].length >= 2) set.add(stem);
+  }
+  const all = [...set];
+  return {
+    trigramTokens: all.filter((t) => [...t].length >= 3),
+    shortTokens: all.filter((t) => [...t].length === 2),
+  };
 }
 
 function searchWorkstreams(rawQuery, limit = 10) {
-  const { trigramTokens, shortTokens } = buildTrigramQuery(rawQuery);
+  const { trigramTokens, shortTokens } = expandTokens(rawQuery);
   const t0 = performance.now();
-  let rows = [];
+  const byId = new Map();
 
   if (trigramTokens.length > 0) {
-    // Use OR across trigram tokens to handle natural Korean queries with particles, then rank by BM25 + short-token hits + recency
     const matchExpr = trigramTokens.map((t) => `"${t}"`).join(' OR ');
-    rows = db.prepare(`
-      SELECT
-        w.id,
-        w.title,
-        w.summary,
-        w.tags,
-        w.last_activity_ms,
-        bm25(workstreams_fts) AS bm25_score
+    const ftsRows = db.prepare(`
+      SELECT w.*, bm25(workstreams_fts) AS bm25_score
       FROM workstreams_fts
       JOIN workstreams w ON w.id = workstreams_fts.id
       WHERE workstreams_fts MATCH ?
       ORDER BY bm25_score
-      LIMIT 40
+      LIMIT 60
     `).all(matchExpr);
+    for (const r of ftsRows) byId.set(r.id, r);
   }
 
-  // Fallback / union for 2-char Korean terms (FTS5 trigram requires >=3 chars per token!)
   if (shortTokens.length > 0) {
-    const likeConds = shortTokens.map(() => `(title || ' ' || summary || ' ' || tags) LIKE ?`).join(' AND ');
-    const params = shortTokens.map((t) => `%${t}%`);
+    const likeExpr = shortTokens
+      .map(() => `(title || ' ' || summary || ' ' || tags || ' ' || repos || ' ' || branches || ' ' || docs) LIKE ? ESCAPE '\\'`)
+      .join(' OR ');
+    const params = shortTokens.map((t) => `%${escapeLike(t)}%`);
     const shortRows = db.prepare(`
-      SELECT id, title, summary, tags, last_activity_ms, -1.0 AS bm25_score
+      SELECT *, -0.5 AS bm25_score
       FROM workstreams
-      WHERE ${likeConds}
-      LIMIT 40
+      WHERE ${likeExpr}
+      ORDER BY last_activity_ms DESC
+      LIMIT 60
     `).all(...params);
-    const seen = new Set(rows.map((r) => r.id));
     for (const r of shortRows) {
-      if (!seen.has(r.id)) rows.push(r);
+      if (!byId.has(r.id)) byId.set(r.id, r);
     }
   }
 
-  // Score = text relevance + short-token bonus + recency decay (half-life 30 days)
-  const scored = rows.map((r) => {
-    const hay = `${r.title} ${r.summary} ${r.tags}`;
-    const shortHits = shortTokens.filter((t) => hay.includes(t)).length;
-    const trigramHits = trigramTokens.filter((t) => hay.includes(t)).length;
+  const scored = [...byId.values()].map((r) => {
+    const hay = `${r.title} ${r.summary} ${r.tags} ${r.repos} ${r.branches} ${r.docs}`.toLowerCase();
+    const shortHits = shortTokens.filter((t) => hay.includes(t.toLowerCase())).length;
+    const trigramHits = trigramTokens.filter((t) => hay.includes(t.toLowerCase())).length;
     const ageDays = Math.max(0, (now - r.last_activity_ms) / dayMs);
     const recencyBoost = 2.0 * Math.exp(-ageDays / 30);
-    const score = -Number(r.bm25_score) + shortHits * 2.5 + trigramHits * 2.0 + recencyBoost;
+    const score = -Number(r.bm25_score) + shortHits * 2.5 + trigramHits * 2.5 + recencyBoost;
     return { ...r, score };
   });
 
@@ -185,9 +203,10 @@ function searchWorkstreams(rawQuery, limit = 10) {
 }
 
 const checks = [
+  { query: '저번에 결제가 실패하던 백오프', expectTop: 'ws-pay-retry' },
+  { query: '재시도는 어디 브랜치', expectTop: 'ws-pay-retry' },
+  { query: '토큰에서 레이스 버그', expectTop: 'ws-auth-refresh' },
   { query: '결제 재시도', expectTop: 'ws-pay-retry' },
-  { query: '재시도 백오프', expectTop: 'ws-pay-retry' },
-  { query: '로그인 리프레시 토큰', expectTop: 'ws-auth-refresh' },
   { query: '영수증 PDF', expectTop: 'ws-old-pay' },
   { query: 'retry-backoff', expectTop: 'ws-pay-retry' },
 ];
@@ -201,10 +220,11 @@ for (const c of checks) {
   report.push({
     query: c.query,
     topId: results[0].id,
-    topTitle: results[0].title,
     elapsedMs: Number(elapsedMs.toFixed(2)),
   });
 }
+
+db.close();
 
 console.log(JSON.stringify({
   spike: '01-sqlite-fts5-korean',
@@ -212,7 +232,6 @@ console.log(JSON.stringify({
   workstreamsCount: 400,
   eventsCount: 10000,
   seedMs: Number(seedMs.toFixed(2)),
-  finding2CharTrigram: 'FTS5 trigram requires >=3 chars per token; 2-char Korean terms (e.g. 결제, 알림) require hybrid LIKE/tag union + recency scoring.',
   checks: report,
   status: 'PASS',
 }, null, 2));

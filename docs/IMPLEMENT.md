@@ -13,21 +13,22 @@
 
 ## Phase 0 — 기술 실증 (Spike): done
 
-Refs: RQ-05, RQ-07, RQ-09, RQ-10, DC-02, DC-03, DC-08, DC-11, DC-12
+Refs: RQ-03, RQ-05, RQ-09, RQ-10, RQ-14, DC-02, DC-03, DC-04, DC-05, DC-08, DC-11, DC-12
 
 - **진입 조건**: `REQUIREMENTS.md`·`DESIGN.md`와 결정 체크리스트 `DC-01`~`DC-14`가 확정된 상태.
 - **구현 체크리스트**:
-  - [x] Node 22 내장 `node:sqlite` + FTS5 `tokenize='trigram'`으로 한글 조사 변형 및 부분 일치 검색 동작과 지연을 실증한다(`DC-08`).
+  - [x] Node 22 내장 `node:sqlite` + FTS5 `tokenize='trigram'` + 한글 조사 스트리핑/2글자 하이브리드 검색 동작과 지연을 실증한다(`DC-08`).
   - [x] Claude Code, Codex CLI, Antigravity 세 도구의 로컬 로그 구조 샘플(합성 픽스처)을 기준으로 공통 파싱 계약과 노이즈 제거 비율을 검증한다(`DC-02`).
-  - [x] 임시 Git 저장소에서 일반 머지·squash 머지·미머지 삭제 직후 `reflog` 및 커밋/PR 대조로 삭제 브랜치 행방이 복원되는지 실증한다(`RQ-03`).
-  - [x] `gh api` 단건 read/write와 `workstreams.json` SHA 낙관적 잠금 충돌(409) 재시도 동작을 검증한다(`DC-11`, `DC-12`).
-  - [x] 실증 중 확인한 2글자 한글 하이브리드 검색·3대장 실제 경로를 `DESIGN.md`에 반영하고 결과를 [Phase 0 실증 결과](evidence/phase0/RESULTS.md)에 기록했다.
-- **기준 검증**: 4종 스파이크 전부 PASS (Node `v22.23.5`, Git `2.56.1`, `gh 2.103.3` — 400 Workstream/10,000 Event 검색 `0.13~1.13ms`, 3대장 Tier 2 `.json.gz` `99.93~99.97%` 절감 및 시크릿 마스킹, 삭제 브랜치 3유형 복원 + 비침습 확인, `gh api` 실시간 읽기 + 409 재시도 + 403 Outbox 복구).
-- **종료 기준**: 핵심 기술 리스크 4건이 실증되어 Phase 1 착수 시 미확인 전제가 남지 않는다.
+  - [x] 임시 Git 저장소에서 일반 머지·squash 머지·미머지 삭제·0-커밋 빈 브랜치·git-ignored `.docatlas/private/*` 파일시스템 스캔 및 `git reflog` 탐지를 실증한다(`RQ-03`, `RQ-14`).
+  - [x] `gh api` 실시간 읽기, 동일 `workstream_id` 필드별 합집합 병합 + SHA 409/422 재시도, 401/403 Outbox 보류·복구를 실증한다(`DC-11`, `DC-12`).
+  - [x] Phase 0 리뷰 지적 사항(`H-01`~`H-04`, `M-01`~`M-04`)을 `REQUIREMENTS.md`·`DESIGN.md`·`IMPLEMENT.md`·[Phase 0 실증 결과](evidence/phase0/RESULTS.md)에 반영했다.
+- **기준 검증**: 보강된 4종 스파이크 전부 PASS (Node `v22.23.5`, Git `2.56.1`, `gh 2.103.3` — 400 Workstream/10,000 Event 조사 포함 한글 검색 `0.18~3.54ms`, 3대장 Tier 2 `.json.gz` `99.93~99.97%` 절감, git-ignored 개인 문서 + `reflog` + 0-커밋 예외 + 비침습 확인, 동일 `workstream_id` 409 재시도 무손실 병합 + 422/401/403 Outbox 확인).
+- **종료 기준**: 핵심 기술 리스크 4건이 실증되고 리뷰 지적 계약이 문서에 반영되어 Phase 1 착수 시 미확인 전제가 남지 않는다.
 
 Files:
 - `docs/DESIGN.md` (modified)
 - `docs/IMPLEMENT.md` (modified)
+- `docs/REQUIREMENTS.md` (modified)
 - `docs/evidence/phase0/RESULTS.md` (added)
 - `spikes/phase0/01-sqlite-fts5-korean.mjs` (added)
 - `spikes/phase0/02-agent-parsers-distiller.mjs` (added)
@@ -36,17 +37,17 @@ Files:
 
 ## Phase 1 — 코어 스키마, 로컬 SQLite FTS5 저장소 및 Append-only 이벤트 엔진: planned
 
-Refs: RQ-01, RQ-10, RQ-14, RQ-15, RQ-16, DC-01, DC-04, DC-06, DC-07, DC-08, M-01
+Refs: RQ-01, RQ-10, RQ-14, RQ-15, RQ-16, DC-01, DC-04, DC-06, DC-07, DC-08, DC-12, M-01
 
-- **진입 조건**: Phase 0 종료 (`DC-08` Node 22+ TS 런타임 확정 완료).
+- **진입 조건**: Phase 0 종료 및 리뷰 계약 반영 완료 (`DC-08` `src/*.ts -> tsc -> dist/*.js`, `engines.node >= 22.5.0`).
 - **구현 체크리스트**:
-  - [ ] 패키지 메타데이터(`package.json`, `bin/daytrace.js`), CLI 명령 라우터(`--version`, `--help`)와 기본 테스트 러너를 구성한다.
-  - [ ] `RepoIdentity`, `MachinePath`, `Event`, `Workstream` 스키마와 결정론적 `event_id` 해시 생성기를 구현한다.
-  - [ ] 로컬 SQLite(`node:sqlite`) 초기화, `events` / `workstreams` / `machine_paths` / `scan_cursors` / `outbox` 테이블과 FTS5 `trigram` 인덱스를 구현한다.
-  - [ ] 머신별·월별 Append-only JSONL 직렬화·역직렬화 및 멱등 병합(중복 `event_id` 무시) 로직을 구현한다.
-  - [ ] 시간 감쇠(recency decay)와 2글자 한글 보조 매칭이 결합된 1단계 FTS5 검색 엔진과 시크릿 패턴 마스킹(redaction) 유틸리티를 구현한다.
-- **기준 검증**: 스키마·멱등 병합·FTS5 한글 검색·시크릿 마스킹 단위 테스트 전부 통과.
-- **종료 기준**: 네이티브 빌드 없이 CLI가 실행되고, 합성 이벤트 JSONL을 반복 병합해도 중복 없이 FTS5 검색이 동작한다.
+  - [ ] `.gitignore`, `package.json`(`engines.node >= 22.5.0`, `"files"` 화이트리스트로 `spikes/`·`docs/evidence/` 제외, `build`/`typecheck`/`test`/`check` 스크립트), `tsconfig.json`, `bin/daytrace.js`, `src/cli.ts`(`--version`, `--help`, 순수 `--json` stdout)를 구성한다.
+  - [ ] `DAYTRACE_HOME`·`machine_id` 정책(`src/core/paths.ts`), `RepoIdentity`/`MachinePath`/`Event`/`Workstream` 타입(`src/core/types.ts`), 이벤트 종류별 결정론적 `event_id` 해시(`src/core/event-id.ts`, `branch_seen` 중복 폭증 방지 포함)를 구현한다.
+  - [ ] 동일 `workstream_id` 필드별 합집합 병합(`src/core/merge.ts`), Append-only JSONL 멱등 병합(`src/core/jsonl.ts`), 재귀 시크릿 마스킹(`src/core/redaction.ts` — `ghp_`/`github_pat_`/`sk-`/`Bearer`/JWT/AWS/`.env`/tool 인자)을 구현한다.
+  - [ ] 로컬 SQLite(`node:sqlite`) 초기화(`src/store/db.ts` — `events`/`workstreams`/`workstreams_fts` `trigram`/`machine_paths`/`scan_cursors` `meta_json`/`outbox`) 및 멱등 upsert를 구현한다.
+  - [ ] 한국어 조사·어미 스트리핑 + FTS5 `trigram` + 2글자 `LIKE ... ESCAPE '\\'` `OR` 전체 컬럼 보조 매칭 + 시간 감쇠가 결합된 1단계 검색 엔진(`src/store/search.ts`)을 구현한다.
+- **기준 검증**: `npm run typecheck`, `npm run build`, `npm test` (스키마·`event_id`·동일 ID 필드별 병합·JSONL 멱등 병합·FTS5 조사 포함 한글 검색·LIKE 와일드카드 이스케이프·시크릿 마스킹·CLI 단위 테스트), `npm pack --dry-run` 통과.
+- **종료 기준**: 네이티브 빌드 없이 `tsc` 빌드 및 CLI가 실행되고, 합성 이벤트 JSONL 반복 병합 및 한국어 조사 포함 FTS5 검색이 통과한다.
 
 ## Phase 2 — 비침습 Git·`docatlas` 스캐너 및 삭제 브랜치 추적기: planned
 
@@ -55,12 +56,12 @@ Refs: RQ-02, RQ-03, RQ-07, RQ-13, RQ-14, DC-06, DC-10, M-03, M-13
 - **진입 조건**: Phase 1 종료 (`DC-10` 회사 프로필 기본값 `summary-only` 확정 완료).
 - **구현 체크리스트**:
   - [ ] 워크스페이스 루트 탐색 및 보안 프로필(`personal`=`full`, `work`=`summary-only`, 선택 `local-only`) 해석기를 구현한다.
-  - [ ] `git remote` URL 정규화(`repo_id`) 및 머신별 로컬 절대경로(`machine_paths`) 자동 등록 로직을 구현한다.
-  - [ ] 비침습 Git 스캐너(커밋, 활성 브랜치 스냅샷)와 삭제 브랜치 사후 행방 판정기(`merged_deleted` 일반/squash + `gh pr` 선택 보강 + `deleted_unmerged`)를 구현한다.
-  - [ ] 저장소 내 `docatlas` 공유 문서(`docs/*`)와 개인 문서(`.docatlas/private/*`) 경로·수정 시각 탐지 및 Workstream 연결을 구현한다.
+  - [ ] `git remote` URL 정규화(`repo_id`), 기본 브랜치 동적 감지(`origin/HEAD` → `main` → `master`), 머신별 로컬 절대경로(`machine_paths`) 자동 등록을 구현한다.
+  - [ ] 비침습 Git 스캐너(커밋, 활성 브랜치 스냅샷, `git reflog` 단명 브랜치 탐지)와 삭제 브랜치 사후 행방 판정기(0-커밋 예외, `ancestor`, `gh pr` 우선 매칭, `git patch-id`/Jaccard 최고 점수 Squash/Rebase 매칭, `deleted_unmerged`)를 구현한다.
+  - [ ] 공유 문서(`docs/*`) 및 git-ignored 개인 문서(`.docatlas/private/*`) 파일시스템 직접 스캔(`mtime` + 활성 브랜치 상관) 및 Workstream 연결을 구현한다.
   - [ ] 대상 Git 저장소 파일·`.git/hooks`·설정을 일절 변경하지 않음을 검증하는 비침습 테스트를 추가한다.
-- **기준 검증**: Phase 1 전체 테스트 + Git 스캐너·삭제 브랜치(일반/squash/미머지)·`docatlas` 연결·보안 프로필 단위 테스트 통과.
-- **종료 기준**: 피처 브랜치를 머지 후 삭제한 합성 저장소에서 브랜치 행방과 수정된 문서 경로를 정확히 복원하며 대상 저장소를 수정하지 않는다.
+- **기준 검증**: Phase 1 전체 테스트 + Git 스캐너·삭제 브랜치(일반/squash/rebase/미머지/0-커밋/reflog)·git-ignored `docatlas` 연결·보안 프로필 단위 테스트 통과.
+- **종료 기준**: 피처 브랜치를 머지 후 삭제한 합성 저장소에서 브랜치 행방과 git-ignored 개인 문서 경로까지 정확히 복원하며 대상 저장소를 수정하지 않는다.
 
 ## Phase 3 — 에이전트 3대장 네이티브 로그 파서 및 정제 대화(Tier 2) 추출기: planned
 
@@ -68,12 +69,12 @@ Refs: RQ-02, RQ-05, RQ-06, RQ-08, RQ-10, DC-02, DC-04, M-04, M-05
 
 - **진입 조건**: Phase 2 종료.
 - **구현 체크리스트**:
-  - [ ] byte offset / inode 기반 증분 파일 커서 리더를 구현해 대용량 `.jsonl`에서 새로 추가된 구간만 읽도록 한다.
-  - [ ] Claude Code, Codex CLI, Antigravity 네이티브 로그 어댑터 3종을 각각 구현하고, `cwd`·시각 기준으로 `repo_id`·브랜치에 매핑한다.
-  - [ ] 파일 전체 덤프·대용량 stdout·base64·시스템 프롬프트를 스트리밍 제거하고 시크릿 마스킹을 적용하는 Tier 2 Distiller(`.json.gz`)를 구현한다.
+  - [ ] `fs.createReadStream` + 원시 바이트 개행(`0x0a`) 오프셋 + `inode`/`size < offset` 리셋 + `meta_json` 세션 메타 영속화를 지원하는 스트리밍 증분 커서 리더를 구현한다.
+  - [ ] Claude Code, Codex CLI, Antigravity(로컬 CLI·원격/IDE 경로 포함) 네이티브 로그 어댑터 3종을 각각 구현하고, `cwd`·시각 기준으로 `repo_id`·브랜치에 매핑한다.
+  - [ ] 파일 전체 덤프·대용량 stdout·배열/base64 이미지·시스템 프롬프트를 스트리밍 제거하고 재귀 시크릿 마스킹을 적용하는 Tier 2 Distiller(`.json.gz`)를 구현한다.
   - [ ] `wmux` 로컬 DB가 존재할 때만 읽기 전용으로 관제탑 이름·협업 묶음 힌트를 보강하는 선택 어댑터를 구현한다(`wmux` 미설치 시 무오류 통과).
-- **기준 검증**: Phase 1~2 전체 테스트 + 3대장 합성 로그 픽스처 증분 파싱·Distiller 노이즈 제거/압축·`wmux` 유무 테스트 통과.
-- **종료 기준**: `wmux`에 초대하지 않은 3대장 세션이 자동 수집되고, 수 MB 합성 원본 로그가 수~수십 KB의 Tier 2 `.json.gz`로 정제되며 재스캔 시 증분 구간만 읽는다.
+- **기준 검증**: Phase 1~2 전체 테스트 + 3대장 합성 로그 픽스처 스트리밍 증분 파싱·로테이션/truncate 복구·Distiller 노이즈 제거/압축·`wmux` 유무 테스트 통과.
+- **종료 기준**: `wmux`에 초대하지 않은 3대장 세션이 자동 수집되고, 대용량 합성 원본 로그가 수~수십 KB의 Tier 2 `.json.gz`로 정제되며 재스캔 시 증분 구간만 읽는다.
 
 ## Phase 4 — `gh` Private Repo 원격 동기화, 클라우드 Outbox 및 Cold Archive Lazy Fetch: planned
 
@@ -82,12 +83,12 @@ Refs: RQ-07, RQ-08, RQ-09, RQ-10, RQ-13, RQ-15, DC-03, DC-04, DC-05, DC-11, DC-1
 - **진입 조건**: Phase 3 종료 (`DC-11`·`DC-12`·`DC-14` 확정 완료).
 - **구현 체크리스트**:
   - [ ] `gh` 로그인 계정 자동 확인, `<user>/daytrace-store` 자동 발견, `daytrace init`(사용자 명시적 동의 후 `gh repo create --private`) 및 `daytrace doctor` 진단을 구현한다.
-  - [ ] 로컬·클라우드 공통 `gh api` 기반 머신별·월별 `events/<machine>/<YYYY-MM>.jsonl` push/pull 및 `workstreams.json` SHA 낙관적 잠금 동기화를 구현한다.
+  - [ ] 로컬·클라우드 공통 `gh api`(`--input -` 표준입력, 1MB 초과 시 Git Blobs API 폴백) 기반 `events/<machine>/<YYYY-MM>.jsonl` 및 `workstreams.json` SHA 낙관적 잠금(409/422 멱등 병합 재시도) 동기화를 구현한다.
   - [ ] 보안 프로필(`full` / `summary-only` / `local-only`)에 따라 원격 전송 대상을 필터링하고, 클라우드 환경에서는 Tier 2 `.json.gz`를 기본 업로드하도록 구현한다.
   - [ ] `daytrace show <id> --transcript` 실행 시 해당 세션의 Tier 2 `.json.gz` 단건만 원격에서 내려받는 Lazy Fetch 및 로컬 캐시를 구현한다.
   - [ ] `gh` 권한 차단(401/403/404)·네트워크 단절 시 명확한 경고 출력, 로컬 Outbox 보류, 권한 복구 후 `daytrace sync` 멱등 재전송을 구현한다.
-- **기준 검증**: Phase 1~3 전체 테스트 + mock `gh` 전송기 기반 push/pull·동시 갱신 충돌 재시도·권한 차단/Outbox 복구·Lazy Fetch·프로필 유출 차단 테스트 통과.
-- **종료 기준**: 환경변수 추가 없이 `gh` 단일 원본으로 동기화되고, 권한 차단 시 우회 없이 경고·Outbox 보류 후 정상 복구된다.
+- **기준 검증**: Phase 1~3 전체 테스트 + mock `gh` 전송기 기반 push/pull·Blobs 1MB 폴백·동시 갱신 409/422 재시도·권한 차단(401/403/404/네트워크)/Outbox 복구·Lazy Fetch·프로필 유출 차단 테스트 통과.
+- **종료 기준**: 환경변수 추가 없이 `gh api` 단일 원본으로 동기화되고, 권한 차단 시 우회 없이 경고·Outbox 보류 후 정상 복구된다.
 
 ## Phase 5 — AI 다면 파이프라인, 사용자 명령 및 글로벌 스킬·스케줄러: planned
 
@@ -99,20 +100,20 @@ Refs: RQ-04, RQ-10, RQ-11, RQ-12, DC-07, DC-09, M-06, M-11, M-14
   - [ ] 증분 세션 압축기, Workstream 클러스터러, 2단계 Recall(`FTS5 Top-K -> AI 재추론`, 현재 머신 로컬 경로 해석 포함)을 구현한다.
   - [ ] 사용자 명령(`recent`, `recall`, `show`, `capture`, `checkpoint`, `brief`, `report`)의 사람용 출력 및 `--json` 기계용 출력을 구현한다.
   - [ ] Claude Code · Codex CLI · Antigravity용 `daytrace` 글로벌 스킬 템플릿과 `daytrace skill install` 명령을 구현한다.
-  - [ ] macOS `launchd` 주기 One-shot 실행 등록/해제 명령을 구현한다.
+  - [ ] macOS `launchd` 주기 One-shot 실행 등록/해제(`daytrace schedule install|uninstall`)를 구현한다.
 - **기준 검증**: Phase 1~4 전체 테스트 + 가짜 AI provider 기반 증분 요약·클러스터링·2단계 Recall(`O(1)` 입력 상한 검증)·브리핑/리포트·글로벌 스킬 설치 테스트 통과.
 - **종료 기준**: 모호한 자연어 질의로 저장소·브랜치(삭제 포함)·문서 경로·요약을 복원할 수 있으며, AI 장애 시에도 `--fast` FTS5 검색으로 정상 응답한다.
 
 ## Phase 6 — Test Hardening (성능 · 경계 · 보안 · 장애 복원력 강화): planned
 
-Refs: RQ-03, RQ-08, RQ-09, RQ-10, RQ-13, RQ-14, RQ-15, DC-04, DC-05, DC-06, M-12, M-13
+Refs: RQ-03, RQ-08, RQ-09, RQ-10, RQ-13, RQ-14, RQ-15, DC-04, DC-05, DC-06, DC-10, DC-12, M-12, M-13
 
 - **진입 조건**: Phase 5 종료.
 - **구현 체크리스트**:
-  - [ ] 대규모 합성 벤치마크(이벤트 10,000건+, Workstream 400건+, 가상 3대장 원본 로그 1GB+)에서 FTS5 한글 검색 지연(<50ms), 증분 스캔 지연, AI 입력 상한(Top-20 카드 이하)을 검증한다.
+  - [ ] 대규모 합성 벤치마크(이벤트 10,000건+, Workstream 400건+, 가상 3대장 원본 로그 1GB+)에서 FTS5 한글 검색 지연(<50ms), 증분 스트리밍 스캔 지연/메모리, AI 입력 상한(Top-20 카드 이하)을 검증한다.
   - [ ] 부분 쓰기·깨진 JSONL 라인, 파일 로테이션/inode 변경, 한글·공백 포함 경로, 심볼릭 링크 순환에 대한 경계 테스트를 추가한다.
   - [ ] `local-only` / `summary-only` 저장소 및 Tier 3 날것 로그·시크릿 패턴이 어떤 동기화 경로로도 원격 페이로드에 포함되지 않음을 회귀 테스트로 고정한다.
-  - [ ] Outbox 누적 중 프로세스 중단·재시작, `workstreams.json` 동시 push 경합, 클라우드 냉기동 시 Tier 2 일괄 미다운로드를 검증한다.
+  - [ ] Outbox 누적 중 프로세스 중단·재시작, `workstreams.json`·`events/` 동시 push 409/422 경합, 클라우드 냉기동 시 Tier 2 일괄 미다운로드를 검증한다.
 - **기준 검증**: 전체 단위·경계·보안·성능 회귀 테스트 통과 및 기준 수치 기록.
 - **종료 기준**: 성능·보안·장애 복원력 항목에 알려진 회귀나 미처리 경계 결함이 없다.
 
@@ -122,7 +123,7 @@ Refs: RQ-01, RQ-02, RQ-03, RQ-04, RQ-05, RQ-06, RQ-07, RQ-08, RQ-09, RQ-10, RQ-1
 
 - **진입 조건**: Phase 6 종료.
 - **구현 체크리스트**:
-  - [ ] `npm pack --dry-run` 및 임시 클린 디렉토리 tarball 설치로 패키지 포함 파일과 제로-네이티브 실행을 검증한다.
+  - [ ] `npm pack --dry-run` 및 임시 클린 디렉토리 tarball 설치로 패키지 포함 파일(`spikes/`·`docs/evidence/` 제외)과 제로-네이티브 실행을 검증한다.
   - [ ] 로컬 머신 A(경로 `/tmp/work-a`), 로컬 머신 B(경로 `/tmp/home-b`), 임시 클라우드 VM C(휘발 환경)를 시뮬레이션하는 종단 통합 테스트를 작성·실행한다:
     - 머신 A에서 브랜치 작업 + `docatlas` 문서 수정 + 머지 후 브랜치 삭제 → 동기화
     - 클라우드 VM C에서 `recall`로 머신 A 작업 조회 → 새 작업 및 `capture` 후 VM C 로컬 디스크 삭제
@@ -136,8 +137,8 @@ Refs: RQ-01, RQ-02, RQ-03, RQ-04, RQ-05, RQ-06, RQ-07, RQ-08, RQ-09, RQ-10, RQ-1
 
 이 프로젝트의 현재 인계는 이 블록 하나다. 이전 내용은 git 이력에 남는다.
 
-- **현재 상태 (2026-12-18)**: Phase 0 기술 실증 완료. 4종 스파이크(`node:sqlite` 한글 FTS5, 3대장 증분 파싱/Distiller, 삭제 브랜치 복원, `gh api` SHA 409 재시도 + 403 Outbox) 모두 통과하고 실증 발견 사항을 `DESIGN.md`와 `docs/evidence/phase0/RESULTS.md`에 반영했다.
-- **완료**: v0.1 기준 문서 확정(`95313c8`) 및 Phase 0 기술 실증 4종.
-- **다음 단계**: Phase 0 변경 검토 후 Phase 1(코어 스키마, 로컬 SQLite FTS5 저장소, Append-only 이벤트 엔진, CLI 진입점) 구현을 시작한다.
+- **현재 상태 (2026-12-18)**: Phase 0 기술 실증 및 리뷰(`doc-driven-reviewer-v1`) 지적 사항 반영 완료. Phase 1 구현 착수 직전.
+- **완료**: v0.1 기준 문서 확정(`95313c8`), Phase 0 기술 실증(`45d3e99`), 리뷰 High/Medium 계약 보완 및 보강 스파이크 재검증.
+- **다음 단계**: Phase 1(TypeScript 빌드·CLI 골격, 코어 스키마·`event_id`·필드별 병합·시크릿 마스킹, 로컬 SQLite FTS5 저장소 및 한국어 조사 스트리핑 검색 엔진) 구현.
 - **차단 요소**: 없음.
-- **기준 커밋**: `95313c8` (Phase 0 커밋 반영 직전 기준).
+- **기준 커밋**: `45d3e99` (리뷰 보완 커밋 반영 직전 기준).

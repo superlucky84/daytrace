@@ -85,18 +85,16 @@
   - `local-only`: 원격 동기화 완전 제외 (로컬 검색 전용)
 - 도구 출력·파일 덤프가 포함된 날것 원본 `.jsonl`(Tier 3)은 어떤 정책에서도 원격으로 전송하지 않는다.
 
-### RQ-16. 크로스 플랫폼 제로-네이티브 One-shot CLI 배포 (확정 — `DC-08`)
-- Node.js 22+ TypeScript(ES Modules, 내장 `node:sqlite`, 네이티브 C++ 애드온 0개) 기반의 One-shot CLI로 구현하여, `npx daytrace` 한 줄로 macOS·Linux·임시 클라우드 VM에서 빌드 없이 즉시 실행한다.
-
-## 4. 설계 제안 요구사항 (구현 원칙)
-
-### RQ-14. 비침습 로컬 동작 (설계 제안)
+### RQ-14. 비침습 로컬 동작 (확정)
 - 대상 Git 저장소에 git hook, 설정 변경, 추적 파일을 강제로 심지 않는다.
 - `docatlas` 문서, `ctxbin`/`ctxloc` 파일, 에이전트 3대장 원본 로그를 읽기 전용으로만 접근한다.
 
 ### RQ-15. 충돌 없는 Append-only 동기화 형식 (확정 — `DC-06`)
 - 모든 동기화 이벤트는 불변 `event_id`를 가지며, 머신별·월별 Append-only JSONL 파일(`events/<machine>/<YYYY-MM>.jsonl`)에 기록한다.
 - 원격 병합과 로컬 SQLite 재구축은 멱등(idempotent)하게 동작하여 다중 머신 동시 사용 시 충돌이 발생하지 않는다.
+
+### RQ-16. 크로스 플랫폼 제로-네이티브 One-shot CLI 배포 (확정 — `DC-08`)
+- Node.js 22.5+ (`engines.node >= 22.5.0`) TypeScript(ES Modules, `src/*.ts` -> `tsc` -> `dist/*.js` 빌드 배포, 내장 `node:sqlite`, 네이티브 C++ 애드온 0개) 기반의 One-shot CLI로 구현하여, `npx daytrace` 한 줄로 macOS·Linux·임시 클라우드 VM에서 네이티브 컴파일 없이 즉시 실행한다.
 
 ## 5. 제약 사항 및 가정
 
