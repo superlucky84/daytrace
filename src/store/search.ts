@@ -62,7 +62,12 @@ export function expandSearchTokens(rawQuery: string): ExpandedTokens {
   const rawTokens = rawQuery
     .trim()
     .split(/\s+/)
-    .map((t) => t.replace(/["'*()?,!;:{}\[\]]/g, '').trim())
+    .map((t) =>
+      t
+        .replace(/["'*()?,!;:{}\[\]]/g, '')
+        .replace(/^[.,~]+|[.,~]+$/g, '')
+        .trim(),
+    )
     .filter((t) => [...t].length >= 2);
 
   const unique = new Set<string>();

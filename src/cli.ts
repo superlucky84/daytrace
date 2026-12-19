@@ -100,41 +100,83 @@ export function formatHelp(version: string): string {
   ].join('\n');
 }
 
-function parseFlagValues(argv: readonly string[], flag: string): string[] {
+interface ParsedFlagResult {
+  values: string[];
+  error?: string;
+}
+
+function parseFlagValues(argv: readonly string[], flag: string): ParsedFlagResult {
   const values: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] ?? '';
-    if (arg === flag && i + 1 < argv.length) {
-      values.push(argv[i + 1] ?? '');
+    if (arg === flag) {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) {
+        return { values, error: `Missing value for flag "${flag}".` };
+      }
+      values.push(next);
       i++;
     } else if (arg.startsWith(`${flag}=`)) {
-      values.push(arg.slice(flag.length + 1));
+      const val = arg.slice(flag.length + 1);
+      if (!val) return { values, error: `Missing value for flag "${flag}".` };
+      values.push(val);
     }
   }
-  return values;
+  return { values };
+}
+
+function emitError(io: CliIo, jsonMode: boolean, code: string, message: string, extra: Record<string, unknown> = {}): number {
+  if (jsonMode) {
+    io.stdout(JSON.stringify({ ok: false, error: code, message, ...extra }) + '\n');
+  } else {
+    io.stderr(`daytrace: ${message}\n`);
+  }
+  return 1;
 }
 
 function handleScanCommand(argv: readonly string[], jsonMode: boolean, io: CliIo): number {
-  const roots = parseFlagValues(argv, '--root');
-  const profileRaw = parseFlagValues(argv, '--profile')[0];
-  const policyRaw = parseFlagValues(argv, '--policy')[0];
+  const rootsRes = parseFlagValues(argv, '--root');
+  if (rootsRes.error) return emitError(io, jsonMode, 'invalid_argument', rootsRes.error);
+  const profileRes = parseFlagValues(argv, '--profile');
+  if (profileRes.error) return emitError(io, jsonMode, 'invalid_argument', profileRes.error);
+  const policyRes = parseFlagValues(argv, '--policy');
+  if (policyRes.error) return emitError(io, jsonMode, 'invalid_argument', policyRes.error);
+
+  const roots = rootsRes.values;
+  const profileRaw = profileRes.values[0];
+  const policyRaw = policyRes.values[0];
   const enableGhPr = argv.includes('--gh-pr');
 
   if (profileRaw && profileRaw !== 'personal' && profileRaw !== 'work') {
-    const msg = `Invalid --profile "${profileRaw}". Expected "personal" or "work".`;
-    if (jsonMode) io.stdout(JSON.stringify({ ok: false, error: 'invalid_argument', message: msg }) + '\n');
-    else io.stderr(`daytrace: ${msg}\n`);
-    return 1;
+    return emitError(
+      io,
+      jsonMode,
+      'invalid_argument',
+      `Invalid --profile "${profileRaw}". Expected "personal" or "work".`,
+    );
   }
   if (policyRaw && policyRaw !== 'full' && policyRaw !== 'summary-only' && policyRaw !== 'local-only') {
-    const msg = `Invalid --policy "${policyRaw}". Expected "full", "summary-only", or "local-only".`;
-    if (jsonMode) io.stdout(JSON.stringify({ ok: false, error: 'invalid_argument', message: msg }) + '\n');
-    else io.stderr(`daytrace: ${msg}\n`);
-    return 1;
+    return emitError(
+      io,
+      jsonMode,
+      'invalid_argument',
+      `Invalid --policy "${policyRaw}". Expected "full", "summary-only", or "local-only".`,
+    );
   }
 
-  const profile: WorkspaceProfile = (profileRaw as WorkspaceProfile | undefined) ?? 'personal';
-  const policy = policyRaw as SyncPolicy | undefined;
+  for (const r of roots) {
+    if (!fs.existsSync(path.resolve(r))) {
+      return emitError(
+        io,
+        jsonMode,
+        'invalid_path',
+        `Workspace root does not exist: ${path.resolve(r)}`,
+      );
+    }
+  }
+
+  const profileOverride = profileRaw as WorkspaceProfile | undefined;
+  const policyOverride = policyRaw as SyncPolicy | undefined;
 
   const paths = resolveDaytracePaths(resolveDaytraceHome());
   const machineId = resolveOrCreateMachineId(paths);
@@ -142,19 +184,33 @@ function handleScanCommand(argv: readonly string[], jsonMode: boolean, io: CliIo
 
   let workspaces: WorkspaceRootConfig[] = [];
   if (roots.length > 0) {
-    workspaces = roots.map((r) => ({ path: path.resolve(r), profile, policy }));
+    workspaces = roots.map((r) => ({
+      path: path.resolve(r),
+      profile: profileOverride ?? 'personal',
+      policy: policyOverride,
+    }));
   } else if (fs.existsSync(paths.configPath)) {
     try {
       const cfg = JSON.parse(fs.readFileSync(paths.configPath, 'utf8')) as Partial<DaytraceConfig>;
       if (Array.isArray(cfg.workspaces) && cfg.workspaces.length > 0) {
-        workspaces = cfg.workspaces;
+        workspaces = cfg.workspaces.map((w) => ({
+          ...w,
+          profile: profileOverride ?? w.profile,
+          policy: policyOverride ?? w.policy,
+        }));
       }
     } catch {
       // Fallback to cwd below
     }
   }
   if (workspaces.length === 0) {
-    workspaces = [{ path: process.cwd(), profile, policy }];
+    workspaces = [
+      {
+        path: process.cwd(),
+        profile: profileOverride ?? 'personal',
+        policy: policyOverride,
+      },
+    ];
   }
 
   const store = new DaytraceStore(paths.dbPath);
@@ -194,68 +250,72 @@ function handleScanCommand(argv: readonly string[], jsonMode: boolean, io: CliIo
 
 export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): Promise<number> {
   const jsonMode = argv.includes('--json');
-  const firstPositional = argv.find((arg) => !arg.startsWith('-')) ?? '';
-  const version = readPackageVersion();
+  try {
+    const firstPositional = argv.find((arg) => !arg.startsWith('-')) ?? '';
+    const version = readPackageVersion();
 
-  if (argv.includes('--version') || argv.includes('-v')) {
-    if (jsonMode) {
-      io.stdout(JSON.stringify({ name: 'daytrace', version }) + '\n');
-    } else {
-      io.stdout(`${version}\n`);
+    if (argv.includes('--version') || argv.includes('-v')) {
+      if (jsonMode) {
+        io.stdout(JSON.stringify({ name: 'daytrace', version }) + '\n');
+      } else {
+        io.stdout(`${version}\n`);
+      }
+      return 0;
     }
-    return 0;
-  }
 
-  if (argv.length === 0 || argv.includes('--help') || argv.includes('-h') || firstPositional === 'help') {
-    if (jsonMode) {
-      io.stdout(
-        JSON.stringify({
-          name: 'daytrace',
-          version,
-          commands: ALL_COMMANDS,
-        }) + '\n',
-      );
-    } else {
-      io.stdout(formatHelp(version));
+    if (
+      argv.length === 0 ||
+      argv.includes('--help') ||
+      argv.includes('-h') ||
+      firstPositional === 'help'
+    ) {
+      if (jsonMode) {
+        io.stdout(
+          JSON.stringify({
+            name: 'daytrace',
+            version,
+            commands: ALL_COMMANDS,
+          }) + '\n',
+        );
+      } else {
+        io.stdout(formatHelp(version));
+      }
+      return 0;
     }
-    return 0;
-  }
 
-  if (firstPositional === 'scan') {
-    return handleScanCommand(argv.slice(1), jsonMode, io);
-  }
-
-  const plannedPhase = PLANNED_COMMANDS[firstPositional];
-  if (plannedPhase) {
-    if (jsonMode) {
-      io.stdout(
-        JSON.stringify({
-          ok: false,
-          error: 'not_implemented',
-          command: firstPositional,
-          planned_phase: plannedPhase,
-        }) + '\n',
-      );
-    } else {
-      io.stderr(
-        `daytrace: command "${firstPositional}" is planned for ${plannedPhase} and not implemented yet.\n`,
-      );
+    if (firstPositional === 'scan') {
+      const cmdIdx = argv.indexOf('scan');
+      return handleScanCommand(argv.slice(cmdIdx + 1), jsonMode, io);
     }
-    return 2;
-  }
 
-  if (jsonMode) {
-    io.stdout(
-      JSON.stringify({
-        ok: false,
-        error: 'unknown_command',
-        command: firstPositional || argv[0],
-      }) + '\n',
+    const plannedPhase = PLANNED_COMMANDS[firstPositional];
+    if (plannedPhase) {
+      if (jsonMode) {
+        io.stdout(
+          JSON.stringify({
+            ok: false,
+            error: 'not_implemented',
+            command: firstPositional,
+            planned_phase: plannedPhase,
+          }) + '\n',
+        );
+      } else {
+        io.stderr(
+          `daytrace: command "${firstPositional}" is planned for ${plannedPhase} and not implemented yet.\n`,
+        );
+      }
+      return 2;
+    }
+
+    return emitError(
+      io,
+      jsonMode,
+      'unknown_command',
+      `unknown command "${firstPositional || argv[0]}". Run "daytrace --help" for usage.`,
+      { command: firstPositional || argv[0] },
     );
-  } else {
-    io.stderr(
-      `daytrace: unknown command "${firstPositional || argv[0]}". Run "daytrace --help" for usage.\n`,
-    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return emitError(io, jsonMode, 'runtime_error', message);
   }
-  return 1;
 }

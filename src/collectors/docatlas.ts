@@ -18,9 +18,24 @@ const CANONICAL_DOC_NAMES = new Set([
   'MANUAL_TEST_CHECKLIST.md',
 ]);
 
-function sha256FilePrefix(filePath: string): string {
-  const buf = fs.readFileSync(filePath);
-  return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+const MAX_HASH_BYTES = 2 * 1024 * 1024;
+
+function sha256FilePrefix(filePath: string, fileSize: number): string {
+  const hash = crypto.createHash('sha256');
+  if (fileSize <= MAX_HASH_BYTES) {
+    hash.update(fs.readFileSync(filePath));
+  } else {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.allocUnsafe(64 * 1024);
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+      hash.update(buf.subarray(0, bytesRead));
+      hash.update(`:size=${fileSize}`);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  return hash.digest('hex').slice(0, 16);
 }
 
 /**
@@ -68,7 +83,7 @@ export function scanDocatlasDocs(
             rel_path: nextRel,
             kind,
             mtime_ms: Math.floor(fstat.mtimeMs),
-            content_hash: sha256FilePrefix(absFile),
+            content_hash: sha256FilePrefix(absFile, fstat.size),
             is_canonical: CANONICAL_DOC_NAMES.has(entry.name),
           });
         } catch {

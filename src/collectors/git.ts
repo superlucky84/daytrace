@@ -10,6 +10,7 @@ import type {
   EnvKind,
   SyncPolicy,
   Workstream,
+  WorkspaceProfile,
   WorkspaceRootConfig,
 } from '../core/types.js';
 import type { DaytraceStore } from '../store/db.js';
@@ -52,6 +53,7 @@ export interface ScanGitRepoOptions {
   machineId: string;
   env: EnvKind;
   policy: SyncPolicy;
+  profile?: WorkspaceProfile;
   nowMs?: number;
   maxRecentCommits?: number;
   ghPrLookup?: GhPrLookup;
@@ -75,7 +77,8 @@ export interface RepoScanResult {
 
 function runGit(repoPath: string, args: readonly string[], input?: string): string | null {
   try {
-    return execFileSync('git', [...args], {
+    // Force core.quotePath=false so Korean/non-ASCII file paths stay UTF-8 (H-2)
+    return execFileSync('git', ['-c', 'core.quotePath=false', ...args], {
       cwd: repoPath,
       encoding: 'utf8',
       input,
@@ -98,7 +101,7 @@ function slugify(value: string): string {
 
 /**
  * Normalizes SSH / HTTPS git remote URLs into a credential-free canonical repo_id
- * (e.g. `github.com/superlucky84/daytrace`).
+ * (e.g. `github.com/superlucky84/daytrace`). Strips trailing slashes and embedded creds (M-6).
  */
 export function normalizeGitRemoteUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
@@ -108,17 +111,27 @@ export function normalizeGitRemoteUrl(rawUrl: string): string {
   const scpMatch = trimmed.match(/^(?:[^@]+@)?([^:/\s]+):(.+)$/);
   if (scpMatch && !trimmed.includes('://')) {
     const host = (scpMatch[1] ?? '').toLowerCase();
-    const repoPath = (scpMatch[2] ?? '').replace(/^\/+/, '').replace(/\.git$/i, '');
+    const repoPath = (scpMatch[2] ?? '')
+      .replace(/^\/+/, '')
+      .replace(/\/+$/, '')
+      .replace(/\.git$/i, '')
+      .replace(/\/+$/, '');
     return `${host}/${repoPath}`;
   }
 
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname.toLowerCase();
-    const repoPath = parsed.pathname.replace(/^\/+/, '').replace(/\.git$/i, '');
+    const repoPath = parsed.pathname
+      .replace(/^\/+/, '')
+      .replace(/\/+$/, '')
+      .replace(/\.git$/i, '')
+      .replace(/\/+$/, '');
     return `${host}/${repoPath}`;
   } catch {
-    return trimmed.replace(/\.git$/i, '');
+    // Strip any user:pass@ prefix and redact secrets before returning fallback
+    const scrubbed = redactText(trimmed.replace(/^[a-z]+:\/\/[^/\s@]+@/i, '').replace(/^[^/\s@]+@/, ''));
+    return scrubbed.replace(/\/+$/, '').replace(/\.git$/i, '').replace(/\/+$/, '');
   }
 }
 
@@ -128,14 +141,14 @@ export function resolveRepoIdentity(repoPath: string): {
 } {
   const originUrl = runGit(repoPath, ['remote', 'get-url', 'origin']);
   if (originUrl) {
-    return { repoId: normalizeGitRemoteUrl(originUrl), remoteUrl: originUrl };
+    return { repoId: normalizeGitRemoteUrl(originUrl), remoteUrl: redactText(originUrl) };
   }
   const remotes = runGit(repoPath, ['remote']);
   const firstRemote = remotes?.split('\n').filter(Boolean)[0];
   if (firstRemote) {
     const url = runGit(repoPath, ['remote', 'get-url', firstRemote]);
     if (url) {
-      return { repoId: normalizeGitRemoteUrl(url), remoteUrl: url };
+      return { repoId: normalizeGitRemoteUrl(url), remoteUrl: redactText(url) };
     }
   }
 
@@ -170,9 +183,16 @@ function computePatchIdForCommit(repoPath: string, sha: string): string | null {
   return out.split(/\s+/)[0] ?? null;
 }
 
-function extractPrNumberFromSubject(subject: string): number | undefined {
-  const m = subject.match(/(?:#|pull request #)(\d+)/i);
-  return m?.[1] ? Number(m[1]) : undefined;
+/**
+ * Prioritize explicit PR merge phrasing or trailing `(#123)` over mid-title issue refs (L-5).
+ */
+export function extractPrNumberFromSubject(subject: string): number | undefined {
+  const mergePr = subject.match(/Merge pull request #(\d+)\b/i);
+  if (mergePr?.[1]) return Number(mergePr[1]);
+  const trailingPr = subject.match(/\(#(\d+)\)\s*$/);
+  if (trailingPr?.[1]) return Number(trailingPr[1]);
+  const anyPr = subject.match(/(?:pull request #|#)(\d+)\b/i);
+  return anyPr?.[1] ? Number(anyPr[1]) : undefined;
 }
 
 function defaultGhPrLookup(repoId: string, branchName: string): MergedPrInfo | null {
@@ -229,32 +249,34 @@ export function classifyDeletedBranch(
   }
 
   // 2. Direct ancestor check (regular merge / fast-forward)
-  const isAncestor = runGit(repoPath, [
-    'merge-base',
-    '--is-ancestor',
-    prevSnap.head_sha,
-    defaultBranch,
-  ]);
-  if (isAncestor !== null) {
-    const mergeSha =
-      runGit(repoPath, [
+  if (prevSnap.head_sha) {
+    const isAncestor = runGit(repoPath, [
+      'merge-base',
+      '--is-ancestor',
+      prevSnap.head_sha,
+      defaultBranch,
+    ]);
+    if (isAncestor !== null) {
+      // H-3: Do NOT pass -n 1 (newest first). Pick the OLDEST (last line) merge commit that brought head_sha in!
+      const mergesRaw = runGit(repoPath, [
         'log',
         defaultBranch,
         '--ancestry-path',
         '--merges',
         `${prevSnap.head_sha}..${defaultBranch}`,
         '--format=%H',
-        '-n',
-        '1',
-      ]) || prevSnap.head_sha;
-    const mergeSubject = runGit(repoPath, ['show', '-s', '--format=%s', mergeSha]) ?? '';
-    return {
-      state: 'merged_deleted',
-      strategy: 'ancestor',
-      merged_sha: mergeSha,
-      merged_pr: extractPrNumberFromSubject(mergeSubject),
-      subject: mergeSubject || undefined,
-    };
+      ]);
+      const mergeLines = mergesRaw ? mergesRaw.split('\n').filter(Boolean) : [];
+      const mergeSha = mergeLines[mergeLines.length - 1] ?? prevSnap.head_sha;
+      const mergeSubject = runGit(repoPath, ['show', '-s', '--format=%s', mergeSha]) ?? '';
+      return {
+        state: 'merged_deleted',
+        strategy: 'ancestor',
+        merged_sha: mergeSha,
+        merged_pr: extractPrNumberFromSubject(mergeSubject),
+        subject: mergeSubject || undefined,
+      };
+    }
   }
 
   // 3. Optional gh PR lookup (handles squash & rebase-and-merge accurately when PR exists)
@@ -336,6 +358,61 @@ export function classifyDeletedBranch(
   return { state: 'deleted_unmerged', strategy: 'none' };
 }
 
+function correlateDocsForBranch(
+  repoId: string,
+  branch: string,
+  isDefault: boolean,
+  isCurrent: boolean,
+  headTimeMs: number,
+  touchedFiles: readonly string[],
+  scannedDocs: readonly ScannedDocFile[],
+): DocLink[] {
+  const branchLower = branch.toLowerCase();
+  const branchLeaf = (branch.split('/').pop() ?? branch).toLowerCase();
+  const scannedByPath = new Map(scannedDocs.map((d) => [d.rel_path, d]));
+  const docMap = new Map<string, DocLink>();
+
+  // 1. Include all shared docs (`docs/**/*.md`) touched on this branch, even when another branch is checked out
+  for (const relPath of touchedFiles) {
+    if (relPath.startsWith('docs/') && relPath.toLowerCase().endsWith('.md')) {
+      const onDisk = scannedByPath.get(relPath);
+      docMap.set(relPath, {
+        repo_id: repoId,
+        rel_path: relPath,
+        kind: 'shared',
+        mtime_ms: onDisk?.mtime_ms ?? headTimeMs,
+      });
+    }
+  }
+
+  // 2. Include git-ignored `.docatlas/private/<feature>/*` via filesystem scan (M-1)
+  if (!isDefault) {
+    for (const d of scannedDocs) {
+      if (d.kind !== 'private') continue;
+      const parts = d.rel_path.split('/');
+      const featureSeg = (parts[2] ?? '').toLowerCase();
+      const featureMatch =
+        featureSeg.length >= 2 &&
+        (branchLower.includes(featureSeg) ||
+          branchLeaf.includes(featureSeg) ||
+          featureSeg.includes(branchLeaf));
+      const recentCurrent = isCurrent && Math.abs(d.mtime_ms - headTimeMs) <= 10 * 60 * 1000;
+      if (featureMatch || recentCurrent) {
+        docMap.set(d.rel_path, {
+          repo_id: repoId,
+          rel_path: d.rel_path,
+          kind: 'private',
+          mtime_ms: d.mtime_ms,
+        });
+      }
+    }
+  }
+
+  return [...docMap.values()].sort((a, b) =>
+    a.rel_path < b.rel_path ? -1 : a.rel_path > b.rel_path ? 1 : 0,
+  );
+}
+
 function collectActiveBranchSnapshots(
   repoPath: string,
   repoId: string,
@@ -379,37 +456,28 @@ function collectActiveBranchSnapshots(
       }
     }
 
-    // Oldest commit time on branch as creation hint
+    // H-3: Do NOT combine --reverse with -n 1 (Git applies -n before --reverse!). Take first line of --reverse.
     let createdHintMs = headTimeMs;
     if (!isDefault && commitCount > 0) {
-      const firstCt = runGit(repoPath, [
+      const revTimesRaw = runGit(repoPath, [
         'log',
         `${defaultBranch}..${sha}`,
         '--reverse',
         '--format=%ct',
-        '-n',
-        '1',
       ]);
-      if (firstCt) createdHintMs = Number(firstCt) * 1000;
+      const oldestCt = revTimesRaw?.split('\n').filter(Boolean)[0];
+      if (oldestCt) createdHintMs = Number(oldestCt) * 1000;
     }
 
-    // Correlate both git-tracked shared docs and git-ignored .docatlas/private/* docs via FS mtime
-    const correlatedDocs: DocLink[] = scannedDocs
-      .filter((d) => {
-        if (touchedFiles.includes(d.rel_path)) return true;
-        if (d.kind === 'private') {
-          const isCurrent = branch === currentBranch;
-          const nearHead = Math.abs(d.mtime_ms - headTimeMs) <= 60 * 60 * 1000;
-          return isCurrent || (!isDefault && nearHead);
-        }
-        return false;
-      })
-      .map((d) => ({
-        repo_id: repoId,
-        rel_path: d.rel_path,
-        kind: d.kind,
-        mtime_ms: d.mtime_ms,
-      }));
+    const correlatedDocs = correlateDocsForBranch(
+      repoId,
+      branch,
+      isDefault,
+      branch === currentBranch,
+      headTimeMs,
+      touchedFiles,
+      scannedDocs,
+    );
 
     map.set(branch, {
       branch,
@@ -428,8 +496,14 @@ function collectActiveBranchSnapshots(
   return map;
 }
 
+function parseReflogUnixTime(gd: string, fallbackMs: number): number {
+  const m = gd.match(/@\{(\d+)\}/);
+  return m?.[1] ? Number(m[1]) * 1000 : fallbackMs;
+}
+
 /**
- * Inspects git reflog for short-lived branches that were created and deleted between scans.
+ * Inspects git reflog for short-lived branches created and deleted between scans.
+ * Compares branch exit SHA vs entry SHA so FF merges and 0-commit deletions are classified accurately (H-4).
  */
 function discoverReflogDeletedSnapshots(
   repoPath: string,
@@ -440,19 +514,29 @@ function discoverReflogDeletedSnapshots(
   scannedDocs: readonly ScannedDocFile[],
   nowMs: number,
 ): BranchSnapshot[] {
-  const reflogRaw = runGit(repoPath, ['reflog', '-n', '80', '--format=%H\t%ct\t%gs']);
+  const reflogRaw = runGit(repoPath, ['reflog', '-n', '80', '--date=unix', '--format=%H\t%gd\t%gs']);
   if (!reflogRaw) return [];
 
-  const candidates = new Map<string, { sha: string; timeMs: number }>();
-  const lines = reflogRaw.split('\n').filter(Boolean);
+  const entries = reflogRaw
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [sha = '', gd = '', ...rest] = line.split('\t');
+      return {
+        sha,
+        timeMs: parseReflogUnixTime(gd, nowMs),
+        msg: rest.join('\t'),
+      };
+    });
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? '';
-    const [, ctStr = '0', ...rest] = line.split('\t');
-    const msg = rest.join('\t');
-    const m = msg.match(/^checkout: moving from (\S+) to (\S+)$/);
-    if (!m) continue;
-    const fromBranch = m[1] ?? '';
+  const candidates = new Map<string, { exitSha: string; entrySha?: string; timeMs: number }>();
+
+  for (let i = 0; i < entries.length; i++) {
+    const cur = entries[i];
+    if (!cur) continue;
+    const leaveMatch = cur.msg.match(/^checkout: moving from (\S+) to (\S+)$/);
+    if (!leaveMatch) continue;
+    const fromBranch = leaveMatch[1] ?? '';
     if (
       !fromBranch ||
       fromBranch === defaultBranch ||
@@ -463,53 +547,86 @@ function discoverReflogDeletedSnapshots(
     ) {
       continue;
     }
-    // The entry immediately below `moving from X to Y` in reflog holds HEAD while on branch X
-    const prevEntry = lines[i + 1];
-    const prevSha = prevEntry?.split('\t')[0] ?? '';
-    const timeMs = Number(ctStr) * 1000 || nowMs;
-    candidates.set(fromBranch, { sha: prevSha, timeMs });
+
+    // H-4 boundary guard: exit SHA lives in the older entry (i + 1)
+    const exitEntry = entries[i + 1];
+    if (!exitEntry?.sha) continue;
+
+    // Walk further down reflog (older) to find when we entered `fromBranch`
+    let entrySha: string | undefined;
+    for (let j = i + 1; j < entries.length; j++) {
+      const older = entries[j];
+      if (!older) continue;
+      const enterMatch = older.msg.match(/^checkout: moving from \S+ to (\S+)$/);
+      if (enterMatch?.[1] === fromBranch) {
+        entrySha = older.sha;
+        break;
+      }
+    }
+
+    candidates.set(fromBranch, {
+      exitSha: exitEntry.sha,
+      entrySha,
+      timeMs: cur.timeMs,
+    });
   }
 
   const snapshots: BranchSnapshot[] = [];
   for (const [branch, info] of candidates) {
+    if (runGit(repoPath, ['cat-file', '-t', info.exitSha]) !== 'commit') continue;
+
+    // Determine real commit count made on this short-lived branch
     let commitCount = 0;
     let touchedFiles: string[] = [];
     const patchIds: string[] = [];
-    if (info.sha && runGit(repoPath, ['cat-file', '-t', info.sha]) === 'commit') {
+
+    if (info.entrySha && info.entrySha === info.exitSha) {
+      // Entered and left at the exact same SHA -> 0 commits added on branch!
+      commitCount = 0;
+    } else if (info.entrySha && runGit(repoPath, ['cat-file', '-t', info.entrySha]) === 'commit') {
       commitCount = Number(
-        runGit(repoPath, ['rev-list', '--count', `${defaultBranch}..${info.sha}`]) ?? '0',
+        runGit(repoPath, ['rev-list', '--count', `${info.entrySha}..${info.exitSha}`]) ?? '0',
       );
       if (commitCount > 0) {
         const filesRaw = runGit(repoPath, [
           'diff',
           '--name-only',
-          `${defaultBranch}...${info.sha}`,
+          `${info.entrySha}...${info.exitSha}`,
         ]);
         touchedFiles = filesRaw ? filesRaw.split('\n').filter(Boolean) : [];
-        const pid = computePatchIdForCommit(repoPath, info.sha);
+        const pid = computePatchIdForCommit(repoPath, info.exitSha);
         if (pid) patchIds.push(pid);
-      } else {
-        // Might already be an ancestor of defaultBranch (regular merge!)
-        const isAnc = runGit(repoPath, ['merge-base', '--is-ancestor', info.sha, defaultBranch]);
-        const headOfDefault = runGit(repoPath, ['rev-parse', defaultBranch]);
-        if (isAnc !== null && info.sha !== headOfDefault) {
-          commitCount = 1;
-        }
+      }
+    } else {
+      commitCount = Number(
+        runGit(repoPath, ['rev-list', '--count', `${defaultBranch}..${info.exitSha}`]) ?? '0',
+      );
+      if (commitCount > 0) {
+        const filesRaw = runGit(repoPath, [
+          'diff',
+          '--name-only',
+          `${defaultBranch}...${info.exitSha}`,
+        ]);
+        touchedFiles = filesRaw ? filesRaw.split('\n').filter(Boolean) : [];
+        const pid = computePatchIdForCommit(repoPath, info.exitSha);
+        if (pid) patchIds.push(pid);
       }
     }
 
-    const docs = scannedDocs
-      .filter((d) => touchedFiles.includes(d.rel_path))
-      .map((d) => ({
-        repo_id: repoId,
-        rel_path: d.rel_path,
-        kind: d.kind,
-        mtime_ms: d.mtime_ms,
-      }));
+    const docs = correlateDocsForBranch(
+      repoId,
+      branch,
+      false,
+      false,
+      info.timeMs,
+      touchedFiles,
+      scannedDocs,
+    );
 
     snapshots.push({
       branch,
-      head_sha: info.sha,
+      head_sha: info.exitSha,
+      base_sha: info.entrySha,
       commit_count: commitCount,
       head_time_ms: info.timeMs,
       created_hint_ms: info.timeMs - 5 * 60 * 1000,
@@ -534,6 +651,7 @@ function deterministicWorkstreamId(repoId: string, branchOrDefault: string): str
 
 export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
   const { store, repoPath, machineId, env, policy } = options;
+  const profile: WorkspaceProfile = options.profile ?? (policy === 'full' ? 'personal' : 'work');
   const nowMs = options.nowMs ?? Date.now();
   const maxRecentCommits = options.maxRecentCommits ?? 15;
   const nowIso = new Date(nowMs).toISOString();
@@ -541,11 +659,17 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
   const { repoId } = resolveRepoIdentity(repoPath);
   const defaultBranch = detectDefaultBranch(repoPath);
 
-  // Register machine-specific local path mapping
+  // Register machine-specific local path mapping and repo security policy (M-2)
   store.setMachinePath({
     machine_id: machineId,
     repo_id: repoId,
     local_path: path.resolve(repoPath),
+    updated_at: nowMs,
+  });
+  store.setRepoPolicy({
+    repo_id: repoId,
+    profile,
+    policy,
     updated_at: nowMs,
   });
 
@@ -636,11 +760,11 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
     }
   }
 
-  // Recent commits on HEAD / default branch
+  // M-3: Scan local branches only (`--branches`), excluding remote tracking branches & refs/stash
   const commitsRaw = runGit(repoPath, [
     'log',
-    '--all',
-    `-n`,
+    '--branches',
+    '-n',
     String(maxRecentCommits),
     '--format=%H\t%ct\t%s',
   ]);
@@ -685,7 +809,6 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
     scannedDocs,
     nowMs,
   );
-  // Keep track of already-processed reflog branches so we don't re-classify infinitely
   const processedDeletedSet = new Set<string>(
     Array.isArray(prevCursor?.meta_json.processed_deleted)
       ? (prevCursor.meta_json.processed_deleted as string[])
@@ -698,6 +821,9 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
     }
   }
 
+  // M-2: Never call external ghPrLookup for local-only repos!
+  const effectivePrLookup = policy === 'local-only' ? undefined : options.ghPrLookup;
+
   const deletedResults: RepoScanResult['deleted_branches'] = [];
   for (const dSnap of deletedSnapshots) {
     const classification = classifyDeletedBranch(
@@ -705,7 +831,7 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
       repoId,
       dSnap,
       defaultBranch,
-      options.ghPrLookup,
+      effectivePrLookup,
     );
     const kind = classification.state === 'merged_deleted' ? 'branch_merged' : 'branch_deleted';
     const prText = classification.merged_pr ? ` (PR #${classification.merged_pr})` : '';
@@ -841,9 +967,10 @@ export function scanWorkspaces(options: ScanWorkspacesOptions): RepoScanResult[]
       repoPath: repo.repoPath,
       machineId: options.machineId,
       env: options.env,
+      profile: repo.profile,
       policy: repo.policy,
       nowMs: options.nowMs,
-      ghPrLookup: prLookup,
+      ghPrLookup: repo.policy === 'local-only' ? undefined : prLookup,
     }),
   );
 }

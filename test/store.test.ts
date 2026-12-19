@@ -146,9 +146,12 @@ describe('store/db & store/search', () => {
       const ftsCount = store.db.prepare('SELECT count(*) AS cnt FROM workstreams_fts').get() as { cnt: number };
       assert.equal(ftsCount.cnt, 3);
 
-      // Korean particle queries
-      const r1 = store.search('저번에 결제가 실패하던 백오프', { nowMs: now });
+      // Korean particle queries including trailing period (M-8)
+      const r1 = store.search('저번에 결제가 실패하던 백오프.', { nowMs: now });
       assert.equal(r1[0]?.workstream.workstream_id, 'ws-pay-retry');
+
+      const r1b = store.search('결제가.', { nowMs: now });
+      assert.equal(r1b[0]?.workstream.workstream_id, 'ws-pay-retry');
 
       const r2 = store.search('토큰에서 레이스 버그', { nowMs: now });
       assert.equal(r2[0]?.workstream.workstream_id, 'ws-auth-refresh');
@@ -167,6 +170,16 @@ describe('store/db & store/search', () => {
 
       // Punctuation-only query must return empty cleanly without SQLite syntax error
       assert.deepEqual(store.search('??? "()*"', { nowMs: now }), []);
+
+      // L-2 & M-2 checks
+      assert.equal(store.getEvents({ limit: 0 }).length, 0);
+      store.setRepoPolicy({
+        repo_id: 'github.com/acme/secret',
+        profile: 'work',
+        policy: 'local-only',
+        updated_at: now,
+      });
+      assert.equal(store.getRepoPolicy('github.com/acme/secret')?.policy, 'local-only');
     } finally {
       store.close();
     }

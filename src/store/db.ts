@@ -6,6 +6,7 @@ import type {
   DaytraceEvent,
   MachinePathRecord,
   OutboxItem,
+  RepoPolicyRecord,
   ScanCursorRecord,
   SearchResult,
   Workstream,
@@ -79,6 +80,13 @@ const SCHEMA_SQL = `
     PRIMARY KEY (machine_id, repo_id)
   );
 
+  CREATE TABLE IF NOT EXISTS repo_policies (
+    repo_id TEXT PRIMARY KEY,
+    profile TEXT NOT NULL,
+    policy TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS scan_cursors (
     file_path TEXT PRIMARY KEY,
     inode TEXT NOT NULL,
@@ -122,6 +130,7 @@ export class DaytraceStore {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA busy_timeout = 5000;');
     if (dbPath !== ':memory:') {
       this.db.exec('PRAGMA journal_mode = WAL;');
     }
@@ -147,7 +156,7 @@ export class DaytraceStore {
 
     let inserted = 0;
     let skipped = 0;
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
       for (const ev of events) {
         const res = stmt.run(
@@ -196,8 +205,8 @@ export class DaytraceStore {
     }
 
     const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
-    const limitClause = filter.limit ? 'LIMIT ?' : '';
-    if (filter.limit) params.push(filter.limit);
+    const limitClause = filter.limit !== undefined ? 'LIMIT ?' : '';
+    if (filter.limit !== undefined) params.push(filter.limit);
 
     const rows = this.db
       .prepare(`SELECT * FROM events ${where} ORDER BY ts DESC, event_id ASC ${limitClause}`)
@@ -236,12 +245,17 @@ export class DaytraceStore {
   }
 
   upsertWorkstream(incoming: Workstream): Workstream {
-    const existing = this.getWorkstream(incoming.workstream_id);
-    const merged = existing ? mergeWorkstream(existing, incoming) : incoming;
-    const idx = workstreamIndexFields(merged);
-
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
+      const existing = this.getWorkstream(incoming.workstream_id);
+      const merged = existing ? mergeWorkstream(existing, incoming) : incoming;
+      const mergedJson = JSON.stringify(merged);
+      if (existing && JSON.stringify(existing) === mergedJson) {
+        this.db.exec('COMMIT');
+        return merged;
+      }
+
+      const idx = workstreamIndexFields(merged);
       this.db
         .prepare(`
           INSERT INTO workstreams (
@@ -270,7 +284,7 @@ export class DaytraceStore {
           idx.branchesText,
           idx.docsText,
           merged.last_activity_at,
-          JSON.stringify(merged),
+          mergedJson,
         );
 
       this.db
@@ -294,12 +308,11 @@ export class DaytraceStore {
         );
 
       this.db.exec('COMMIT');
+      return merged;
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
     }
-
-    return merged;
   }
 
   listWorkstreams(limit: number = 50): Workstream[] {
@@ -341,6 +354,32 @@ export class DaytraceStore {
           .prepare('SELECT * FROM machine_paths ORDER BY machine_id ASC, repo_id ASC')
           .all() as unknown as MachinePathRecord[]);
     return rows;
+  }
+
+  setRepoPolicy(record: RepoPolicyRecord): void {
+    this.db
+      .prepare(`
+        INSERT INTO repo_policies (repo_id, profile, policy, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(repo_id) DO UPDATE SET
+          profile = excluded.profile,
+          policy = excluded.policy,
+          updated_at = excluded.updated_at
+      `)
+      .run(record.repo_id, record.profile, record.policy, record.updated_at);
+  }
+
+  getRepoPolicy(repoId: string): RepoPolicyRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM repo_policies WHERE repo_id = ?')
+      .get(repoId) as RepoPolicyRecord | undefined;
+    return row ?? null;
+  }
+
+  listRepoPolicies(): RepoPolicyRecord[] {
+    return this.db
+      .prepare('SELECT * FROM repo_policies ORDER BY repo_id ASC')
+      .all() as unknown as RepoPolicyRecord[];
   }
 
   getScanCursor(filePath: string): ScanCursorRecord | null {
@@ -391,6 +430,7 @@ export class DaytraceStore {
         INSERT INTO outbox (id, kind, payload_json, created_at, retry_count, last_error)
         VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
+          payload_json = excluded.payload_json,
           retry_count = excluded.retry_count,
           last_error = excluded.last_error
       `)

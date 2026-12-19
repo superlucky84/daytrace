@@ -21,7 +21,7 @@
 - **확정 요구사항**: 사용자가 대화에서 직접 요청하거나 선택한 사항. 구현 완료를 뜻하지 않는다.
 - **설계 제안**: 확정 요구사항을 만족시키기 위해 제안한 구체 동작과 기본값. 사용자 확인 전까지 확정으로 취급하지 않는다.
 - **미정(TBD)**: 설계 또는 추가 논의로 확정해야 하는 항목. [설계 문서](DESIGN.md)의 `DC-*` 체크리스트에서 추적한다.
-- **구현됨**: 실제 코드와 자동/수동 검증 근거가 존재하는 상태. 현재 프로젝트는 계획 단계이므로 구현됨 항목은 아직 없다.
+- **구현됨**: 실제 코드와 자동/수동 검증 근거가 존재하는 상태. Phase 1~2(코어·SQLite FTS5·비침습 Git/`docatlas` 스캐너)가 구현되었으며 Phase 3~7은 예정 상태다.
 
 2026-12-18 사용자가 미결 결정 `DC-08`~`DC-14`를 모두 확정했다: Node 22+ TypeScript(`node:sqlite`, 제로 네이티브, `DC-08`), 로컬 3대장 CLI headless + 클라우드 스킬 주입/`--fast` 폴백(`DC-09`), 회사 프로필 기본값 `summary-only`(`DC-10`), 로컬·클라우드 모두 `gh api` 통일 및 `workstreams.json` SHA 낙관적 잠금(`DC-11`·`DC-12`), v0.1 CLI+스킬 집중 후 v0.2 `lithent` 로컬 웹 타임라인 뷰어(`DC-13`), `daytrace init` 명시적 동의 후 Private Repo 생성(`DC-14`).
 
@@ -96,14 +96,14 @@
 ### RQ-16. 크로스 플랫폼 제로-네이티브 One-shot CLI 배포 (확정 — `DC-08`)
 - Node.js 22.5+ (`engines.node >= 22.5.0`) TypeScript(ES Modules, `src/*.ts` -> `tsc` -> `dist/*.js` 빌드 배포, 내장 `node:sqlite`, 네이티브 C++ 애드온 0개) 기반의 One-shot CLI로 구현하여, `npx daytrace` 한 줄로 macOS·Linux·임시 클라우드 VM에서 네이티브 컴파일 없이 즉시 실행한다.
 
-## 5. 제약 사항 및 가정
+## 4. 제약 사항 및 가정
 
 - **네트워크/권한 경계**: 클라우드 환경에서 `gh` 토큰이 타 Private Repo 접근을 차단하는 경우, 우회하지 않고 사용자에게 프로젝트 리소스 첨부 또는 로컬 Outbox 보류 상태를 안내한다.
 - **시크릿 비저장**: GitHub 토큰, API 키, 환경변수 시크릿 값은 절대 `daytrace-store`나 로컬 이벤트 로그에 기록하지 않는다.
 - **파괴적 작업 보호**: 원격 저장소 생성(`daytrace init`)이나 아카이브 삭제 같은 변경/파괴 작업은 명시적 확인 또는 명령을 통해서만 수행한다.
 - **가정**: 사용자는 로컬 맥과 클라우드 환경에서 `git`과 `gh`를 사용할 수 있으며, 주로 Claude Code · Codex CLI · Antigravity를 사용한다.
 
-## 6. 비목표 (Non-Goals)
+## 5. 비목표 (Non-Goals)
 
 - 프로젝트 내부 설계/구현 문서 관리 도구(`docatlas`)나 브랜치 시작점 스킬/컨텍스트 도구(`ctxbin`/`ctxloc`), 실시간 멀티 에이전트 실행 관제(`wmux`)를 대체하지 않는다.
 - Cursor, GitHub Copilot, JetBrains AI 등 3대장 이외의 IDE 확장 로그 파싱은 v1 범위에 포함하지 않는다.

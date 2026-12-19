@@ -33,15 +33,21 @@ export function resolveDaytracePaths(homeDir: string = resolveDaytraceHome()): D
   };
 }
 
+function isTruthyEnv(val: string | undefined): boolean {
+  if (!val) return false;
+  const normalized = val.trim().toLowerCase();
+  return normalized !== '' && normalized !== '0' && normalized !== 'false' && normalized !== 'no';
+}
+
 export function detectEnvKind(env: NodeJS.ProcessEnv = process.env): EnvKind {
   const explicit = env.DAYTRACE_ENV?.trim().toLowerCase();
   if (explicit === 'cloud') return 'cloud';
   if (explicit === 'local') return 'local';
   if (
-    env.CODESPACES === 'true' ||
-    env.CLOUD_SHELL === 'true' ||
-    Boolean(env.ANTIGRAVITY_REMOTE) ||
-    Boolean(env.CONTAINER_ID)
+    isTruthyEnv(env.CODESPACES) ||
+    isTruthyEnv(env.CLOUD_SHELL) ||
+    isTruthyEnv(env.ANTIGRAVITY_REMOTE) ||
+    isTruthyEnv(env.CONTAINER_ID)
   ) {
     return 'cloud';
   }
@@ -52,12 +58,12 @@ export function defaultPolicyForProfile(profile: WorkspaceProfile): SyncPolicy {
   return profile === 'work' ? 'summary-only' : 'full';
 }
 
-function sanitizeSlug(raw: string): string {
+function sanitizeSlug(raw: string, maxLen: number = 24): string {
   const slug = raw
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 24);
+    .slice(0, maxLen);
   return slug || 'host';
 }
 
@@ -79,7 +85,7 @@ export function resolveOrCreateMachineId(
 ): string {
   const env = options.env ?? process.env;
   const explicit = env.DAYTRACE_MACHINE_ID?.trim();
-  if (explicit) return sanitizeSlug(explicit);
+  if (explicit) return sanitizeSlug(explicit, 64);
 
   if (fs.existsSync(paths.configPath)) {
     try {

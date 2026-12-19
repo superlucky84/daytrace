@@ -1,19 +1,36 @@
 import { computeEventId } from './event-id.js';
-import type { DaytraceEvent } from './types.js';
+import type { DaytraceEvent, EnvKind, EventKind } from './types.js';
 
 export interface ParseJsonlResult {
   events: DaytraceEvent[];
   skippedLines: number;
 }
 
+const VALID_ENVS = new Set<EnvKind>(['local', 'cloud']);
+const VALID_KINDS = new Set<EventKind>([
+  'git_commit',
+  'branch_seen',
+  'branch_merged',
+  'branch_deleted',
+  'doc_touched',
+  'agent_session',
+  'checkpoint',
+]);
+
+function cmpStr(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function isValidEventObject(value: unknown): value is DaytraceEvent {
-  if (!value || typeof value !== 'object') return false;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
   return (
     typeof v.machine_id === 'string' &&
     typeof v.env === 'string' &&
+    VALID_ENVS.has(v.env as EnvKind) &&
     typeof v.ts === 'string' &&
     typeof v.kind === 'string' &&
+    VALID_KINDS.has(v.kind as EventKind) &&
     typeof v.repo_id === 'string' &&
     typeof v.summary === 'string'
   );
@@ -32,14 +49,18 @@ export function parseEventsJsonl(raw: string): ParseJsonlResult {
         skippedLines++;
         continue;
       }
+      const refsObj =
+        parsed.refs && typeof parsed.refs === 'object' && !Array.isArray(parsed.refs)
+          ? { ...parsed.refs }
+          : {};
       const normalized: DaytraceEvent = {
         ...parsed,
         tags: Array.isArray(parsed.tags) ? [...new Set(parsed.tags.map(String))] : [],
-        refs: parsed.refs && typeof parsed.refs === 'object' ? { ...parsed.refs } : {},
+        refs: refsObj,
         event_id:
           typeof parsed.event_id === 'string' && parsed.event_id.trim()
             ? parsed.event_id.trim()
-            : computeEventId(parsed),
+            : computeEventId({ ...parsed, refs: refsObj }),
       };
       events.push(normalized);
     } catch {
@@ -64,8 +85,8 @@ export function mergeEventLists(
     }
   }
   return [...byId.values()].sort((a, b) => {
-    const tsCmp = a.ts.localeCompare(b.ts);
-    return tsCmp !== 0 ? tsCmp : a.event_id.localeCompare(b.event_id);
+    const tsCmp = cmpStr(a.ts, b.ts);
+    return tsCmp !== 0 ? tsCmp : cmpStr(a.event_id, b.event_id);
   });
 }
 

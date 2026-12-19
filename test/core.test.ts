@@ -59,6 +59,15 @@ describe('core/paths', () => {
       });
       assert.match(cloudId, /^cloud-20261218-[0-9a-f]{8}$/);
       assert.equal(detectEnvKind({ CODESPACES: 'true' }), 'cloud');
+      assert.equal(detectEnvKind({ ANTIGRAVITY_REMOTE: 'false' }), 'local');
+
+      // M-5: Preserve full 33-char machine_id via DAYTRACE_MACHINE_ID without 24-char truncation
+      const explicit33 = 'work-macbook-pro-2026-a1b2c3d4';
+      const resolvedExplicit = resolveOrCreateMachineId(paths, {
+        env: { DAYTRACE_MACHINE_ID: explicit33 },
+        persist: false,
+      });
+      assert.equal(resolvedExplicit, explicit33);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -127,17 +136,23 @@ describe('core/event-id', () => {
 });
 
 describe('core/redaction', () => {
-  it('masks GitHub tokens, API keys, AWS keys, JWTs, Bearer headers, and .env values recursively', () => {
+  it('masks GitHub tokens, API keys, AWS keys, JWTs, Bearer headers, URL creds, and bare/prefixed .env values recursively (H-1, L-4)', () => {
     const fakeGh = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz1234';
     const fakePat = 'github_pat_11ABCDEFG_0123456789abcdefghijklmnopqrstuvwxyz';
     const fakeSk = 'sk-proj-abcdefghijklmnopqrstuvwxyz0123456789';
     const fakeAws = 'AKIAIOSFODNN7EXAMPLE';
     const fakeJwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF1234567890';
     const fakeEnv = 'UPSTASH_REDIS_REST_TOKEN="super_secret_token_value_123"';
+    const fakeBareEnv = 'PASSWORD=my_raw_pass TOKEN=raw_tok SECRET=raw_sec API_KEY=raw_api OPENAI_KEY=raw_openai';
+    const fakeUrlCred = 'https://alice:top_secret_pw@github.com/acme/repo.git';
     const fakeBearer = 'Authorization: Bearer my_secret_bearer_token_987654';
 
+    const circular: Record<string, unknown> = { secret: fakePat };
+    circular.self = circular;
+
     const payload = {
-      summary: `tokens: ${fakeGh} ${fakePat} ${fakeSk} ${fakeAws}`,
+      summary: `tokens: ${fakeGh} ${fakePat} ${fakeSk} ${fakeAws} ${fakeUrlCred}`,
+      envLine: fakeBareEnv,
       tool_call: {
         name: 'run_command',
         args: {
@@ -146,22 +161,41 @@ describe('core/redaction', () => {
         },
       },
       nestedList: [fakePat, 42, null],
+      date: new Date('2026-12-18T00:00:00Z'),
     };
 
     const scrubbed = redactUnknown(payload);
     const serialized = JSON.stringify(scrubbed);
 
-    for (const secret of [fakeGh, fakePat, fakeSk, fakeAws, fakeJwt, 'super_secret_token_value_123', 'my_secret_bearer_token_987654']) {
+    for (const secret of [
+      fakeGh,
+      fakePat,
+      fakeSk,
+      fakeAws,
+      fakeJwt,
+      'super_secret_token_value_123',
+      'my_secret_bearer_token_987654',
+      'my_raw_pass',
+      'raw_tok',
+      'raw_sec',
+      'raw_api',
+      'raw_openai',
+      'top_secret_pw',
+    ]) {
       assert.ok(!serialized.includes(secret), `Secret leaked: ${secret}`);
     }
     assert.ok(redactText(fakeEnv).includes('UPSTASH_REDIS_REST_TOKEN=[REDACTED_ENV_VALUE]'));
     assert.equal(scrubbed.nestedList[1], 42);
     assert.equal(scrubbed.nestedList[2], null);
+    assert.ok(scrubbed.date instanceof Date);
+
+    const scrubbedCircular = redactUnknown(circular);
+    assert.equal(scrubbedCircular.self, '[Circular]');
   });
 });
 
 describe('core/merge', () => {
-  it('performs field-level union merge on concurrent updates to the same workstream_id', () => {
+  it('performs field-level union merge on concurrent updates to the same workstream_id including equal timestamps (L-1)', () => {
     const baseA: Workstream = {
       workstream_id: 'ws-retry',
       title: '결제 재시도 개선',
@@ -211,6 +245,11 @@ describe('core/merge', () => {
     const ba = mergeWorkstream(concurrentB, baseA);
 
     assert.deepEqual(ab, ba, 'Workstream merge must be commutative');
+    // Equal-timestamp commutativity check (L-1)
+    const eqA: Workstream = { ...baseA, last_activity_at: 200 };
+    const eqB: Workstream = { ...concurrentB, last_activity_at: 200 };
+    assert.deepEqual(mergeWorkstream(eqA, eqB), mergeWorkstream(eqB, eqA));
+
     assert.deepEqual(ab.repos, ['github.com/acme/checkout-web', 'github.com/acme/order-api']);
     assert.deepEqual(ab.open_items, ['대시보드 확인', '알람 설정']);
     assert.equal(ab.docs.length, 2);
@@ -230,7 +269,7 @@ describe('core/merge', () => {
 });
 
 describe('core/jsonl', () => {
-  it('parses JSONL skipping malformed lines and merges idempotently by event_id', () => {
+  it('parses JSONL skipping malformed/invalid-enum lines and merges idempotently by event_id (L-3)', () => {
     const e1 = withEventId({
       machine_id: 'mac-a',
       env: 'local',
@@ -248,11 +287,12 @@ describe('core/jsonl', () => {
       repo_id: 'github.com/acme/order-api',
       summary: 'cloud decision',
     });
+    const invalidKind = JSON.stringify({ ...e1, kind: 'bogus_kind' });
 
-    const raw = `${JSON.stringify(e1)}\n{broken partial line\n\n${JSON.stringify(e2)}\n`;
+    const raw = `${JSON.stringify(e1)}\n{broken partial line\n${invalidKind}\n\n${JSON.stringify(e2)}\n`;
     const parsed = parseEventsJsonl(raw);
     assert.equal(parsed.events.length, 2);
-    assert.equal(parsed.skippedLines, 1);
+    assert.equal(parsed.skippedLines, 2);
 
     const mergedOnce = mergeEventLists(parsed.events, [e1, e2]);
     const mergedTwice = mergeEventLists(mergedOnce, parsed.events);

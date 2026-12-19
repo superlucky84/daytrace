@@ -6,10 +6,18 @@ import type {
   WorkstreamCatalog,
 } from './types.js';
 
+function cmpStr(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function uniqueSorted(values: readonly string[]): string[] {
-  return [...new Set(values.map((v) => v.trim()).filter(Boolean))].sort((a, b) =>
-    a.localeCompare(b),
-  );
+  return [...new Set(values.map((v) => v.trim()).filter(Boolean))].sort(cmpStr);
+}
+
+function pickNewerTieBreak<T>(a: T, b: T, tsA: number, tsB: number, tieKey: (x: T) => string): [T, T] {
+  if (tsB > tsA) return [b, a];
+  if (tsA > tsB) return [a, b];
+  return cmpStr(tieKey(b), tieKey(a)) >= 0 ? [b, a] : [a, b];
 }
 
 function mergeBranches(
@@ -24,8 +32,13 @@ function mergeBranches(
       map.set(key, { ...br });
       continue;
     }
-    const newer = br.last_seen_at >= prev.last_seen_at ? br : prev;
-    const older = newer === br ? prev : br;
+    const [newer, older] = pickNewerTieBreak(
+      prev,
+      br,
+      prev.last_seen_at,
+      br.last_seen_at,
+      (x) => `${x.state}\0${x.merged_sha ?? ''}\0${x.last_head_sha ?? ''}`,
+    );
     map.set(key, {
       ...older,
       ...newer,
@@ -36,8 +49,8 @@ function mergeBranches(
     });
   }
   return [...map.values()].sort((x, y) => {
-    const repoCmp = x.repo_id.localeCompare(y.repo_id);
-    return repoCmp !== 0 ? repoCmp : x.name.localeCompare(y.name);
+    const repoCmp = cmpStr(x.repo_id, y.repo_id);
+    return repoCmp !== 0 ? repoCmp : cmpStr(x.name, y.name);
   });
 }
 
@@ -46,13 +59,26 @@ function mergeDocs(a: readonly DocLink[], b: readonly DocLink[]): DocLink[] {
   for (const d of [...a, ...b]) {
     const key = `${d.repo_id}\0${d.rel_path}`;
     const prev = map.get(key);
-    if (!prev || (d.mtime_ms ?? 0) >= (prev.mtime_ms ?? 0)) {
-      map.set(key, { ...prev, ...d });
+    if (!prev) {
+      map.set(key, { ...d });
+      continue;
     }
+    const [newer, older] = pickNewerTieBreak(
+      prev,
+      d,
+      prev.mtime_ms ?? 0,
+      d.mtime_ms ?? 0,
+      (x) => `${x.kind}\0${x.rel_path}`,
+    );
+    map.set(key, {
+      ...older,
+      ...newer,
+      mtime_ms: Math.max(prev.mtime_ms ?? 0, d.mtime_ms ?? 0) || undefined,
+    });
   }
   return [...map.values()].sort((x, y) => {
-    const repoCmp = x.repo_id.localeCompare(y.repo_id);
-    return repoCmp !== 0 ? repoCmp : x.rel_path.localeCompare(y.rel_path);
+    const repoCmp = cmpStr(x.repo_id, y.repo_id);
+    return repoCmp !== 0 ? repoCmp : cmpStr(x.rel_path, y.rel_path);
   });
 }
 
@@ -68,8 +94,13 @@ function mergeSessions(
       map.set(key, { ...s });
       continue;
     }
-    const newer = (s.last_seen_at ?? 0) >= (prev.last_seen_at ?? 0) ? s : prev;
-    const older = newer === s ? prev : s;
+    const [newer, older] = pickNewerTieBreak(
+      prev,
+      s,
+      prev.last_seen_at ?? 0,
+      s.last_seen_at ?? 0,
+      (x) => `${x.transcript_ref ?? ''}\0${x.wmux_tower ?? ''}`,
+    );
     map.set(key, {
       ...older,
       ...newer,
@@ -79,14 +110,14 @@ function mergeSessions(
     });
   }
   return [...map.values()].sort((x, y) => {
-    const pCmp = x.provider.localeCompare(y.provider);
-    return pCmp !== 0 ? pCmp : x.session_id.localeCompare(y.session_id);
+    const pCmp = cmpStr(x.provider, y.provider);
+    return pCmp !== 0 ? pCmp : cmpStr(x.session_id, y.session_id);
   });
 }
 
 /**
  * Field-level set-union merge for concurrent updates to the same workstream_id (DC-12).
- * Prevents LWW loss of repos, branches, docs, sessions, tags, and open_items.
+ * Commutative even on equal timestamps via deterministic tie-breaking.
  */
 export function mergeWorkstream(a: Workstream, b: Workstream): Workstream {
   if (a.workstream_id !== b.workstream_id) {
@@ -94,8 +125,13 @@ export function mergeWorkstream(a: Workstream, b: Workstream): Workstream {
       `Cannot merge workstreams with different IDs: ${a.workstream_id} vs ${b.workstream_id}`,
     );
   }
-  const newer = b.last_activity_at >= a.last_activity_at ? b : a;
-  const older = newer === b ? a : b;
+  const [newer, older] = pickNewerTieBreak(
+    a,
+    b,
+    a.last_activity_at,
+    b.last_activity_at,
+    (x) => `${x.status}\0${x.title}\0${x.summary}`,
+  );
 
   return {
     workstream_id: a.workstream_id,
@@ -118,10 +154,7 @@ export function mergeWorkstreamCatalog(
   nowMs: number = Date.now(),
 ): WorkstreamCatalog {
   const byId = new Map<string, Workstream>();
-  for (const ws of remote.workstreams) {
-    byId.set(ws.workstream_id, ws);
-  }
-  for (const ws of incoming) {
+  for (const ws of [...remote.workstreams, ...incoming]) {
     const prev = byId.get(ws.workstream_id);
     byId.set(ws.workstream_id, prev ? mergeWorkstream(prev, ws) : ws);
   }
@@ -129,7 +162,7 @@ export function mergeWorkstreamCatalog(
     schema_version: Math.max(remote.schema_version, 1),
     updated_at: Math.max(remote.updated_at, nowMs),
     workstreams: [...byId.values()].sort((x, y) =>
-      x.workstream_id.localeCompare(y.workstream_id),
+      cmpStr(x.workstream_id, y.workstream_id),
     ),
   };
 }

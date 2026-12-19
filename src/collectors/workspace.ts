@@ -32,7 +32,6 @@ function isGitRepoDir(dirPath: string): boolean {
   const gitMarker = path.join(dirPath, '.git');
   try {
     const stat = fs.lstatSync(gitMarker);
-    // Support both normal .git directory and worktree/submodule .git file (never follow symlinks)
     return stat.isDirectory() || stat.isFile();
   } catch {
     return false;
@@ -44,22 +43,39 @@ export interface DiscoverReposOptions {
 }
 
 /**
- * Discovers Git repositories under configured workspace roots without following symbolic links
- * or mutating any directory.
+ * Discovers Git repositories under configured workspace roots without following symbolic links.
+ * More-specific workspace rules (deeper paths, e.g. ~/work/secret-repo -> local-only) ALWAYS take
+ * precedence over broader parent roots (e.g. ~/work -> summary-only), regardless of array order (H-5).
  */
 export function discoverGitRepos(
   workspaces: readonly WorkspaceRootConfig[],
   options: DiscoverReposOptions = {},
 ): DiscoveredRepo[] {
   const maxDepth = options.maxDepth ?? 4;
+  const normalized = workspaces
+    .map((ws) => {
+      const rootAbs = path.resolve(ws.path);
+      let realRoot = rootAbs;
+      try {
+        realRoot = fs.realpathSync(rootAbs);
+      } catch {
+        // Non-existent root handled below
+      }
+      return {
+        ws,
+        rootAbs,
+        realRoot,
+        policy: resolveEffectivePolicy(ws),
+      };
+    })
+    .filter((item) => fs.existsSync(item.rootAbs))
+    // Most-specific (longest realRoot) first so nested overrides always win
+    .sort((a, b) => b.realRoot.length - a.realRoot.length);
+
   const discovered: DiscoveredRepo[] = [];
   const seenRepos = new Set<string>();
 
-  for (const ws of workspaces) {
-    const rootAbs = path.resolve(ws.path);
-    if (!fs.existsSync(rootAbs)) continue;
-    const policy = resolveEffectivePolicy(ws);
-
+  for (const item of normalized) {
     const walk = (dir: string, depth: number): void => {
       let realDir: string;
       try {
@@ -73,11 +89,10 @@ export function discoverGitRepos(
         seenRepos.add(realDir);
         discovered.push({
           repoPath: dir,
-          workspaceRoot: rootAbs,
-          profile: ws.profile,
-          policy,
+          workspaceRoot: item.rootAbs,
+          profile: item.ws.profile,
+          policy: item.policy,
         });
-        // Do not descend inside a discovered git repository looking for nested repos
         return;
       }
 
@@ -99,8 +114,8 @@ export function discoverGitRepos(
       }
     };
 
-    walk(rootAbs, 0);
+    walk(item.rootAbs, 0);
   }
 
-  return discovered.sort((a, b) => a.repoPath.localeCompare(b.repoPath));
+  return discovered.sort((a, b) => (a.repoPath < b.repoPath ? -1 : a.repoPath > b.repoPath ? 1 : 0));
 }

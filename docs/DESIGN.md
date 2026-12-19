@@ -1,7 +1,7 @@
 # daytrace — 설계 문서
 
-- 상태: v0.1 설계 확정 (`DC-01`~`DC-14` 완료, 구현 전)
-- 갱신일: 2026-12-18
+- 상태: v0.1 설계 확정 (`DC-01`~`DC-14` 완료, Phase 1~2 구현됨 / Phase 3~7 예정)
+- 갱신일: 2026-12-19
 - 기준 요구사항: [요구사항 문서](REQUIREMENTS.md)
 - 연결 문서: [구현 계획](IMPLEMENT.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -98,7 +98,7 @@
 1. **1단계 — 로컬 SQLite FTS5 (`tokenize='trigram'`) + 한국어 조사 스트리핑 + 2글자 하이브리드 + 시간 감쇠 (~1~20ms)**
    - `Workstream` 제목·요약·태그(한/영)·저장소명·브랜치명·문서 경로 전체 컬럼을 `trigram` FTS5 테이블에 인덱싱한다.
    - **한국어 조사·어미 스트리핑**: 질의 토큰에 붙은 대표 한국어 조사/어미(`은/는/이/가/을/를/에/에서/으로/로/와/과/도/만/의/하던/했던` 등)를 경량 제거해 원형 토큰을 추출하고, 원문 토큰과 함께 `OR` 검색한다(예: `"결제가"` → `"결제"`, `"재시도는"` → `"재시도"`, `"토큰에서"` → `"토큰"`).
-   - **2글자 토큰 보조 매칭**: FTS5 `trigram`은 3글자 이상만 매칭하므로 2글자 토큰은 `LIKE ... ESCAPE '\\'`(`%`, `_` 이스케이프) `OR` 결합 + `ORDER BY last_activity_ms DESC LIMIT 60`으로 전체 컬럼(`title`, `summary`, `tags`, `repos`, `branches`, `docs`)에서 후보를 합집합한다.
+   - **2글자 토큰 보조 매칭**: FTS5 `trigram`은 3글자 이상만 매칭하므로 2글자 토큰은 `LIKE ... ESCAPE '\\'`(`%`, `_` 이스케이프) `OR` 결합 + `ORDER BY last_activity_at DESC LIMIT 60`으로 전체 컬럼(`title`, `summary`, `tags`, `repos`, `branches`, `docs`)에서 후보를 합집합한다.
    - 점수식: `BM25(trigram) + token_match_bonus + recency_decay(last_activity_at)`로 최근 작업에 가산점을 부여하고 상위 **10~20개 후보 카드**(총 2~4KB)를 추출한다.
    - Node 22 내장 `node:sqlite`는 `DQS=0`(작은따옴표 리터럴 필수)을 강제하며 import 시 `stderr`에 `ExperimentalWarning`을 출력할 수 있으므로, `--json` 기계 출력은 `stdout` 순수성을 엄격히 보장한다.
 2. **2단계 — AI 재추론 및 응답 합성 (선택·고정 입력)**
@@ -177,8 +177,10 @@ src/
   ├─ core/                # types.ts, event-id.ts, redaction.ts, merge.ts, jsonl.ts, paths.ts
   ├─ store/               # db.ts (node:sqlite FTS5 trigram), search.ts (한글 스트리핑·점수화)
   ├─ collectors/
-  │   ├─ git.ts           # 비침습 Git 스캔, 삭제 브랜치/reflog 추적, docatlas FS 스캔
-  │   ├─ agents/          # claude.ts, codex.ts, antigravity.ts 스트리밍 파서 + distiller.ts
+  │   ├─ workspace.ts     # 심볼릭 링크 안전 워크스페이스 탐색, 보안 프로필 우선순위 해석
+  │   ├─ docatlas.ts      # 공유 docs/* 및 git-ignored .docatlas/private/* FS 직접 스캔
+  │   ├─ git.ts           # 비침습 Git 스캔, 삭제 브랜치/reflog 추적
+  │   ├─ agents/          # stream.ts, claude.ts, codex.ts, antigravity.ts, distiller.ts
   │   └─ wmux.ts          # 선택적 wmux 메타데이터 읽기 전용 보강
   ├─ sync/                # gh-api.ts (단건/Blobs/409·422/stdin), engine.ts, outbox.ts
   ├─ ai/                  # provider.ts, summarize.ts, cluster.ts, recall.ts, report.ts

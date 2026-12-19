@@ -31,6 +31,7 @@ export interface EventRefs {
   transcript_ref?: string;
   wmux_tower?: string;
   touched_files?: string[];
+  sync_policy?: SyncPolicy;
   [key: string]: unknown;
 }
 
@@ -107,6 +108,13 @@ export interface MachinePathRecord {
   machine_id: string;
   repo_id: string;
   local_path: string;
+  updated_at: number;
+}
+
+export interface RepoPolicyRecord {
+  repo_id: string;
+  profile: WorkspaceProfile;
+  policy: SyncPolicy;
   updated_at: number;
 }
 

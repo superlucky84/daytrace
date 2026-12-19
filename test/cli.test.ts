@@ -46,6 +46,20 @@ describe('cli', () => {
     const unknown = await captureCli(['not-a-real-cmd']);
     assert.equal(unknown.code, 1);
     assert.ok(unknown.stderr.includes('unknown command'));
+
+    // M-7: Missing flag value must fail cleanly with JSON error, not consume --json as path
+    const missingRoot = await captureCli(['scan', '--root', '--json']);
+    assert.equal(missingRoot.code, 1);
+    const missingParsed = JSON.parse(missingRoot.stdout) as { ok: boolean; error: string };
+    assert.equal(missingParsed.ok, false);
+    assert.equal(missingParsed.error, 'invalid_argument');
+
+    // M-7: Nonexistent explicit --root must return invalid_path error
+    const badRoot = await captureCli(['scan', '--root', '/definitely-does-not-exist-xyz', '--json']);
+    assert.equal(badRoot.code, 1);
+    const badParsed = JSON.parse(badRoot.stdout) as { ok: boolean; error: string };
+    assert.equal(badParsed.ok, false);
+    assert.equal(badParsed.error, 'invalid_path');
   });
 
   it('executes bin/daytrace.js directly with pure JSON on stdout', () => {
