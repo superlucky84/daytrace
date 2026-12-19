@@ -1,11 +1,11 @@
 # daytrace — 요구사항
 
-- 상태: Phase 2 구현 완료 (코어·SQLite FTS5·비침습 Git/`docatlas` 스캐너·삭제 브랜치 추적·`daytrace scan`; Phase 3~7 예정)
-- 갱신일: 2026-12-18
+- 상태: Phase 3 구현 완료 (코어·SQLite FTS5·비침습 Git/`docatlas`·3대장 스트리밍 파서/Tier 2 Distiller/선택적 `wmux`; Phase 4~7 예정)
+- 갱신일: 2026-12-19
 - 프로젝트 이름: `daytrace`
 - GitHub 저장소: `superlucky84/daytrace` (public)
 - 문서 위치: `docs/REQUIREMENTS.md` — `daytrace` 프로젝트 전체 요구사항의 기준 문서
-- 관련 코드 범위: `bin/daytrace.js`, `src/cli.ts`, `src/core/`, `src/store/`, `src/collectors/workspace.ts`, `src/collectors/docatlas.ts`, `src/collectors/git.ts`, `test/` (Phase 1~2 구현됨; `collectors/agents/`, `sync/`, `ai/`, `skills/`는 Phase 3~5 예정)
+- 관련 코드 범위: `bin/daytrace.js`, `src/cli.ts`, `src/core/`, `src/store/`, `src/collectors/`, `test/` (Phase 1~3 구현됨; `sync/`, `ai/`, `skills/`는 Phase 4~5 예정)
 - 연결 문서: [설계 문서](DESIGN.md), [구현 계획](IMPLEMENT.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
 ## 1. 배경과 목적
@@ -21,7 +21,7 @@
 - **확정 요구사항**: 사용자가 대화에서 직접 요청하거나 선택한 사항. 구현 완료를 뜻하지 않는다.
 - **설계 제안**: 확정 요구사항을 만족시키기 위해 제안한 구체 동작과 기본값. 사용자 확인 전까지 확정으로 취급하지 않는다.
 - **미정(TBD)**: 설계 또는 추가 논의로 확정해야 하는 항목. [설계 문서](DESIGN.md)의 `DC-*` 체크리스트에서 추적한다.
-- **구현됨**: 실제 코드와 자동/수동 검증 근거가 존재하는 상태. Phase 1~2(코어·SQLite FTS5·비침습 Git/`docatlas` 스캐너)가 구현되었으며 Phase 3~7은 예정 상태다.
+- **구현됨**: 실제 코드와 자동/수동 검증 근거가 존재하는 상태. Phase 1~3(코어·SQLite FTS5·비침습 Git/`docatlas`·3대장 스트리밍 파서/Tier 2 Distiller/선택적 `wmux`)이 구현되었으며 Phase 4~7은 예정 상태다.
 
 2026-12-18 사용자가 미결 결정 `DC-08`~`DC-14`를 모두 확정했다: Node 22+ TypeScript(`node:sqlite`, 제로 네이티브, `DC-08`), 로컬 3대장 CLI headless + 클라우드 스킬 주입/`--fast` 폴백(`DC-09`), 회사 프로필 기본값 `summary-only`(`DC-10`), 로컬·클라우드 모두 `gh api` 통일 및 `workstreams.json` SHA 낙관적 잠금(`DC-11`·`DC-12`), v0.1 CLI+스킬 집중 후 v0.2 `lithent` 로컬 웹 타임라인 뷰어(`DC-13`), `daytrace init` 명시적 동의 후 Private Repo 생성(`DC-14`).
 

@@ -1,0 +1,298 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { withEventId } from '../../core/event-id.js';
+import { redactText } from '../../core/redaction.js';
+import type {
+  AgentProvider,
+  DaytraceEvent,
+  EnvKind,
+  MachinePathRecord,
+  SyncPolicy,
+} from '../../core/types.js';
+import type { DaytraceStore } from '../../store/db.js';
+import { resolveRepoIdentity } from '../git.js';
+import { defaultWmuxDbPath, loadWmuxEnrichmentMap } from '../wmux.js';
+import {
+  defaultAntigravityRoots,
+  discoverAntigravityLogFiles,
+  parseAntigravityLogFile,
+} from './antigravity.js';
+import {
+  defaultClaudeRoot,
+  discoverClaudeLogFiles,
+  parseClaudeLogFile,
+  type ParseAgentFileResult,
+} from './claude.js';
+import {
+  defaultCodexHome,
+  discoverCodexLogFiles,
+  parseCodexLogFile,
+} from './codex.js';
+import {
+  mergeDistilledTranscript,
+  readDistilledTranscriptGz,
+  sanitizeTranscriptFilename,
+  writeDistilledTranscriptGz,
+} from './distiller.js';
+
+export interface ScanAgentLogsOptions {
+  store: DaytraceStore;
+  transcriptCacheDir: string;
+  machineId: string;
+  env: EnvKind;
+  claudeRoot?: string;
+  codexHome?: string;
+  antigravityRoots?: readonly string[];
+  wmuxDbPath?: string;
+  nowMs?: number;
+}
+
+export interface AgentSessionScanItem {
+  provider: AgentProvider;
+  session_id: string;
+  repo_id: string;
+  transcript_ref: string;
+  gz_bytes: number;
+  turns_added: number;
+  wmux_tower?: string;
+  was_reset: boolean;
+}
+
+export interface AgentLogsScanResult {
+  files_checked: number;
+  sessions_updated: number;
+  events_inserted: number;
+  events_skipped: number;
+  wmux_enriched: number;
+  sessions: AgentSessionScanItem[];
+}
+
+function matchPathToMachineRepo(
+  candidatePath: string | undefined,
+  machinePaths: readonly MachinePathRecord[],
+): { repoId: string; repoLocalPath: string } | null {
+  if (!candidatePath) return null;
+  const resolved = path.resolve(candidatePath);
+  // Longest-prefix match so nested repos win
+  let best: MachinePathRecord | null = null;
+  for (const mp of machinePaths) {
+    const base = path.resolve(mp.local_path);
+    if (resolved === base || resolved.startsWith(base + path.sep)) {
+      if (!best || base.length > path.resolve(best.local_path).length) {
+        best = mp;
+      }
+    }
+  }
+  return best ? { repoId: best.repo_id, repoLocalPath: best.local_path } : null;
+}
+
+function findEnclosingGitRepo(startPath: string | undefined): string | null {
+  if (!startPath) return null;
+  let cur = path.resolve(startPath);
+  if (fs.existsSync(cur)) {
+    try {
+      if (fs.lstatSync(cur).isFile()) cur = path.dirname(cur);
+    } catch {
+      return null;
+    }
+  } else {
+    return null;
+  }
+
+  for (let i = 0; i < 8; i++) {
+    if (fs.existsSync(path.join(cur, '.git'))) return cur;
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+function resolveSessionRepoId(
+  cwd: string | undefined,
+  touchedFiles: readonly string[],
+  machinePaths: readonly MachinePathRecord[],
+): string {
+  const direct = matchPathToMachineRepo(cwd, machinePaths);
+  if (direct) return direct.repoId;
+
+  for (const f of touchedFiles) {
+    if (path.isAbsolute(f)) {
+      const m = matchPathToMachineRepo(f, machinePaths);
+      if (m) return m.repoId;
+    }
+  }
+
+  const enclosing = findEnclosingGitRepo(cwd);
+  if (enclosing) {
+    return resolveRepoIdentity(enclosing).repoId;
+  }
+
+  return 'unmapped:local';
+}
+
+function workstreamIdForSession(repoId: string, sessionId: string, existingWsId?: string): string {
+  if (existingWsId) return existingWsId;
+  const hash = crypto
+    .createHash('sha256')
+    .update(`${repoId}\0session\0${sessionId}`)
+    .digest('hex')
+    .slice(0, 12);
+  const slug = repoId.split('/').pop()?.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'session';
+  return `ws-${slug}-${hash}`;
+}
+
+/**
+ * Incrementally scans native logs of Claude Code, Codex CLI, and Antigravity (RQ-05),
+ * distills Tier 2 `.json.gz` transcripts with secret redaction (DC-04),
+ * optionally enriches from wmux DB (RQ-06), and updates DaytraceStore.
+ */
+export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<AgentLogsScanResult> {
+  const { store, transcriptCacheDir, machineId, env } = options;
+  const nowMs = options.nowMs ?? Date.now();
+
+  const claudeFiles = discoverClaudeLogFiles(options.claudeRoot ?? defaultClaudeRoot());
+  const codexFiles = discoverCodexLogFiles(options.codexHome ?? defaultCodexHome());
+  const agFiles = discoverAntigravityLogFiles(
+    options.antigravityRoots ?? defaultAntigravityRoots(),
+  );
+
+  const allTargets: Array<{
+    provider: AgentProvider;
+    filePath: string;
+    parse: (file: string, prev: ReturnType<DaytraceStore['getScanCursor']>) => Promise<ParseAgentFileResult>;
+  }> = [
+    ...claudeFiles.map((filePath) => ({ provider: 'claude' as const, filePath, parse: parseClaudeLogFile })),
+    ...codexFiles.map((filePath) => ({ provider: 'codex' as const, filePath, parse: parseCodexLogFile })),
+    ...agFiles.map((filePath) => ({
+      provider: 'antigravity' as const,
+      filePath,
+      parse: parseAntigravityLogFile,
+    })),
+  ];
+
+  const machinePaths = store.listMachinePaths(machineId);
+  const wmuxMap = loadWmuxEnrichmentMap(options.wmuxDbPath ?? defaultWmuxDbPath());
+  const existingWorkstreams = store.listWorkstreams(200);
+
+  const events: DaytraceEvent[] = [];
+  const sessions: AgentSessionScanItem[] = [];
+  let wmuxEnriched = 0;
+
+  for (const target of allTargets) {
+    const prevCursor = store.getScanCursor(target.filePath);
+    let parsed: ParseAgentFileResult;
+    try {
+      parsed = await target.parse(target.filePath, prevCursor);
+    } catch {
+      continue;
+    }
+
+    store.setScanCursor(parsed.nextCursor);
+    if (!parsed.delta) continue;
+
+    const delta = parsed.delta;
+    const repoId = resolveSessionRepoId(delta.cwd, delta.touched_files, machinePaths);
+    const repoPolicy: SyncPolicy =
+      store.getRepoPolicy(repoId)?.policy ?? (env === 'cloud' ? 'full' : 'full');
+
+    const wmuxInfo = wmuxMap.get(delta.session_id);
+    if (wmuxInfo) wmuxEnriched++;
+
+    const fileName = sanitizeTranscriptFilename(delta.provider, delta.session_id);
+    const existingPath = path.join(transcriptCacheDir, fileName);
+    const existingTranscript = parsed.wasReset ? null : readDistilledTranscriptGz(existingPath);
+
+    const mergedTranscript = mergeDistilledTranscript(existingTranscript, delta, {
+      repo_id: repoId,
+      wmux_tower: wmuxInfo?.tower_name,
+    });
+    const written = writeDistilledTranscriptGz(transcriptCacheDir, mergedTranscript);
+
+    const summaryBase =
+      delta.last_assistant_reply ??
+      delta.first_user_prompt ??
+      `${delta.provider} session ${delta.session_id}`;
+    const summaryText = redactText(summaryBase.slice(0, 240));
+    const updatedMs = Date.parse(delta.updated_at) || nowMs;
+
+    events.push(
+      withEventId({
+        machine_id: machineId,
+        env,
+        ts: delta.updated_at,
+        kind: 'agent_session',
+        repo_id: repoId,
+        summary: summaryText,
+        tags: [
+          delta.provider,
+          ...(wmuxInfo ? [`wmux:${wmuxInfo.tower_name}`] : []),
+        ],
+        refs: {
+          provider: delta.provider,
+          session_id: delta.session_id,
+          end_offset: parsed.nextCursor.byte_offset,
+          transcript_ref: written.relRef,
+          wmux_tower: wmuxInfo?.tower_name,
+          touched_files: mergedTranscript.touched_files.slice(0, 20),
+          sync_policy: repoPolicy,
+        },
+      }),
+    );
+
+    // Attach session to the most recently active workstream for the same repo, or create a session workstream
+    const matchingWs = existingWorkstreams.find(
+      (ws) => repoId !== 'unmapped:local' && ws.repos.includes(repoId),
+    );
+    const wsId = workstreamIdForSession(repoId, delta.session_id, matchingWs?.workstream_id);
+    const upsertedWs = store.upsertWorkstream({
+      workstream_id: wsId,
+      title: matchingWs?.title ?? `${delta.provider} — ${repoId.split('/').pop() ?? delta.session_id}`,
+      status: matchingWs?.status ?? 'active',
+      summary: matchingWs?.summary ?? summaryText,
+      open_items: matchingWs?.open_items ?? [],
+      tags: [
+        delta.provider,
+        ...(wmuxInfo ? [wmuxInfo.tower_name] : []),
+      ],
+      repos: repoId !== 'unmapped:local' ? [repoId] : [],
+      branches: [],
+      docs: [],
+      sessions: [
+        {
+          provider: delta.provider,
+          session_id: delta.session_id,
+          transcript_ref: written.relRef,
+          wmux_tower: wmuxInfo?.tower_name,
+          last_seen_at: updatedMs,
+        },
+      ],
+      last_activity_at: updatedMs,
+    });
+    if (!matchingWs) {
+      existingWorkstreams.unshift(upsertedWs);
+    }
+
+    sessions.push({
+      provider: delta.provider,
+      session_id: delta.session_id,
+      repo_id: repoId,
+      transcript_ref: written.relRef,
+      gz_bytes: written.gzBytes,
+      turns_added: delta.turns.length,
+      wmux_tower: wmuxInfo?.tower_name,
+      was_reset: parsed.wasReset,
+    });
+  }
+
+  const upsertRes = store.upsertEvents(events);
+  return {
+    files_checked: allTargets.length,
+    sessions_updated: sessions.length,
+    events_inserted: upsertRes.inserted,
+    events_skipped: upsertRes.skipped,
+    wmux_enriched: wmuxEnriched,
+    sessions,
+  };
+}

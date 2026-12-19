@@ -1,6 +1,6 @@
 # daytrace — 설계 문서
 
-- 상태: v0.1 설계 확정 (`DC-01`~`DC-14` 완료, Phase 1~2 구현됨 / Phase 3~7 예정)
+- 상태: v0.1 설계 확정 (`DC-01`~`DC-14` 완료, Phase 1~3 구현됨 / Phase 4~7 예정)
 - 갱신일: 2026-12-19
 - 기준 요구사항: [요구사항 문서](REQUIREMENTS.md)
 - 연결 문서: [구현 계획](IMPLEMENT.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)

@@ -1,7 +1,7 @@
 # daytrace — 구현 계획
 
-- 상태: Phase 2 구현 완료 (Phase 3 구현 준비 완료)
-- 갱신일: 2026-12-18
+- 상태: Phase 3 구현 완료 (Phase 4 구현 준비 완료)
+- 갱신일: 2026-12-19
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
 ## 실행 원칙
@@ -44,9 +44,9 @@ Refs: RQ-01, RQ-10, RQ-14, RQ-15, RQ-16, DC-01, DC-04, DC-06, DC-07, DC-08, DC-1
   - [x] `.gitignore`, `package.json`(`engines.node >= 22.5.0`, `"files"` 화이트리스트로 `spikes/`·`docs/evidence/` 제외, `build`/`typecheck`/`test`/`check` 스크립트), `tsconfig.json`, `bin/daytrace.js`, `src/cli.ts`(`--version`, `--help`, 순수 `--json` stdout)를 구성한다.
   - [x] `DAYTRACE_HOME`·`machine_id` 정책(`src/core/paths.ts`), `RepoIdentity`/`MachinePath`/`Event`/`Workstream` 타입(`src/core/types.ts`), 이벤트 종류별 결정론적 `event_id` 해시(`src/core/event-id.ts`, `branch_seen` 중복 폭증 방지 포함)를 구현한다.
   - [x] 동일 `workstream_id` 필드별 합집합 병합(`src/core/merge.ts`), Append-only JSONL 멱등 병합(`src/core/jsonl.ts`), 재귀 시크릿 마스킹(`src/core/redaction.ts` — `ghp_`/`github_pat_`/`sk-`/`Bearer`/JWT/AWS/`.env`/tool 인자)을 구현한다.
-  - [x] 로컬 SQLite(`node:sqlite`) 초기화(`src/store/db.ts` — `events`/`workstreams`/`workstreams_fts` `trigram`/`machine_paths`/`scan_cursors` `meta_json`/`outbox`) 및 멱등 upsert를 구현한다.
+  - [x] 로컬 SQLite(`node:sqlite`) 초기화(`src/store/db.ts` — `events`/`workstreams`/`workstreams_fts` `trigram`/`machine_paths`/`repo_policies`/`scan_cursors` `meta_json`/`outbox`) 및 멱등 upsert를 구현한다.
   - [x] 한국어 조사·어미 스트리핑 + FTS5 `trigram` + 2글자 `LIKE ... ESCAPE '\\'` `OR` 전체 컬럼 보조 매칭 + 시간 감쇠가 결합된 1단계 검색 엔진(`src/store/search.ts`)을 구현한다.
-- **기준 검증**: `npm run check` (`tsc --noEmit` + `tsc` 빌드 + `node --test` 7스위트 13테스트 전부 통과, 310ms) 및 `npm pack --dry-run` (23파일, 12.3 kB, `spikes/`·`docs/evidence/` 제외, 런타임 의존성 0개).
+- **기준 검증**: `npm run check` (`tsc --noEmit` + `tsc` 빌드 + `node --test` 7스위트 13테스트 통과, 리뷰 보완 `66fa86b` 반영 후 전체 통과) 및 `npm pack --dry-run`.
 - **종료 기준**: 네이티브 빌드 없이 `tsc` 빌드 및 CLI가 실행되고, 합성 이벤트 JSONL 반복 병합 및 한국어 조사 포함 FTS5 검색이 통과한다.
 
 Files:
@@ -78,13 +78,13 @@ Refs: RQ-02, RQ-03, RQ-07, RQ-13, RQ-14, DC-06, DC-10, M-03, M-13
 
 - **진입 조건**: Phase 1 종료 (`DC-10` 회사 프로필 기본값 `summary-only` 확정 완료).
 - **구현 체크리스트**:
-  - [x] 워크스페이스 루트 탐색(심볼릭 링크 순환 차단) 및 보안 프로필(`personal`=`full`, `work`=`summary-only`, 선택 `local-only`) 해석기(`src/collectors/workspace.ts`)를 구현한다.
-  - [x] `git remote` URL 정규화(자격 증명 제거), 기본 브랜치 동적 감지(`origin/HEAD` → `main` → `master`), 머신별 로컬 절대경로(`machine_paths`) 자동 등록을 구현한다.
-  - [x] 비침습 Git 스캐너(커밋, 활성 브랜치 스냅샷, `git reflog` 단명 브랜치 탐지)와 삭제 브랜치 사후 행방 판정기(0-커밋 예외, `ancestor`, `gh pr` 우선 매칭, `git patch-id`/Jaccard 최고 점수 Squash/Rebase 매칭, `deleted_unmerged`)를 구현하고 `daytrace scan` CLI 명령을 연결한다.
-  - [x] 공유 문서(`docs/*`) 및 git-ignored 개인 문서(`.docatlas/private/*`) 파일시스템 직접 스캔(`src/collectors/docatlas.ts`, `mtime` + 활성 브랜치 상관) 및 Workstream 연결을 구현한다.
-  - [x] 대상 Git 저장소 파일·`.git/hooks`·`.git/config`·`git status`를 일절 변경하지 않음을 검증하는 비침습 테스트(`test/git-collector.test.ts`)를 추가한다.
-- **기준 검증**: `npm run check` (Phase 1 포함 9스위트 17/17 테스트 전부 통과, `daytrace scan --root --profile work --json` 바이너리 실행 포함) 및 `npm pack --dry-run` (29파일, 22.3 kB).
-- **종료 기준**: 피처 브랜치를 머지 후 삭제한 합성 저장소에서 브랜치 행방(일반/squash/rebase/gh-pr/미머지/0-커밋/reflog)과 git-ignored 개인 문서 경로까지 정확히 복원하며 대상 저장소를 수정하지 않는다.
+  - [x] 워크스페이스 루트 탐색(심볼릭 링크 순환 차단, 중첩 `local-only` 구체성 우선) 및 보안 프로필(`personal`=`full`, `work`=`summary-only`, 선택 `local-only`) 해석기(`src/collectors/workspace.ts`)를 구현한다.
+  - [x] `git remote` URL 정규화(자격 증명·트레일링 슬래시 제거), 기본 브랜치 동적 감지(`origin/HEAD` → `main` → `master`), 머신별 로컬 절대경로(`machine_paths`) 및 저장소 정책(`repo_policies`) 자동 등록을 구현한다.
+  - [x] 비침습 Git 스캐너(`core.quotePath=false`, `--branches`, 활성 브랜치 스냅샷, `git reflog` 단명 브랜치 FF/0-커밋 판정)와 삭제 브랜치 사후 행방 판정기(0-커밋 예외, `ancestor` 최초 머지 커밋, `gh pr` 우선 매칭, `git patch-id`/Jaccard 최고 점수 Squash/Rebase 매칭, `deleted_unmerged`)를 구현하고 `daytrace scan` CLI 명령을 연결한다.
+  - [x] 공유 문서(`docs/*`, 브랜치 전용 신규 문서 포함) 및 git-ignored 개인 문서(`.docatlas/private/*`) 파일시스템 직접 스캔(`src/collectors/docatlas.ts`, `<feature>` 매칭 우선) 및 Workstream 연결을 구현한다.
+  - [x] 대상 Git 저장소 파일·`.git/hooks`·`.git/config`·`git status`를 일절 변경하지 않음을 검증하는 비침습 테스트 및 리뷰 회귀 테스트(`test/git-collector.test.ts`)를 추가한다.
+- **기준 검증**: `npm run check` (Phase 1~2 리뷰 수정 `66fa86b` 포함 9스위트 17/17 테스트 통과) 및 `npm pack --dry-run`.
+- **종료 기준**: 피처 브랜치를 머지 후 삭제한 합성 저장소에서 브랜치 행방(일반/다중머지/squash/rebase/gh-pr/미머지/0-커밋/reflog-FF)과 한글·git-ignored 개인 문서 경로까지 정확히 복원하며 대상 저장소를 수정하지 않는다.
 
 Files:
 - `docs/IMPLEMENT.md` (modified)
@@ -96,18 +96,34 @@ Files:
 - `src/index.ts` (modified)
 - `test/git-collector.test.ts` (added)
 
-## Phase 3 — 에이전트 3대장 네이티브 로그 파서 및 정제 대화(Tier 2) 추출기: planned
+## Phase 3 — 에이전트 3대장 네이티브 로그 파서 및 정제 대화(Tier 2) 추출기: done
 
 Refs: RQ-02, RQ-05, RQ-06, RQ-08, RQ-10, DC-02, DC-04, M-04, M-05
 
-- **진입 조건**: Phase 2 종료.
+- **진입 조건**: Phase 2 종료 및 Phase 1~2 리뷰 수정(`66fa86b`) 완료.
 - **구현 체크리스트**:
-  - [ ] `fs.createReadStream` + 원시 바이트 개행(`0x0a`) 오프셋 + `inode`/`size < offset` 리셋 + `meta_json` 세션 메타 영속화를 지원하는 스트리밍 증분 커서 리더를 구현한다.
-  - [ ] Claude Code, Codex CLI, Antigravity(로컬 CLI·원격/IDE 경로 포함) 네이티브 로그 어댑터 3종을 각각 구현하고, `cwd`·시각 기준으로 `repo_id`·브랜치에 매핑한다.
-  - [ ] 파일 전체 덤프·대용량 stdout·배열/base64 이미지·시스템 프롬프트를 스트리밍 제거하고 재귀 시크릿 마스킹을 적용하는 Tier 2 Distiller(`.json.gz`)를 구현한다.
-  - [ ] `wmux` 로컬 DB가 존재할 때만 읽기 전용으로 관제탑 이름·협업 묶음 힌트를 보강하는 선택 어댑터를 구현한다(`wmux` 미설치 시 무오류 통과).
-- **기준 검증**: Phase 1~2 전체 테스트 + 3대장 합성 로그 픽스처 스트리밍 증분 파싱·로테이션/truncate 복구·Distiller 노이즈 제거/압축·`wmux` 유무 테스트 통과.
-- **종료 기준**: `wmux`에 초대하지 않은 3대장 세션이 자동 수집되고, 대용량 합성 원본 로그가 수~수십 KB의 Tier 2 `.json.gz`로 정제되며 재스캔 시 증분 구간만 읽는다.
+  - [x] `fs.createReadStream` + 원시 바이트 개행(`0x0a`) 오프셋 + `inode`/`size < offset` 리셋 + 초대형 단일 라인 스킵 + `meta_json` 세션 메타 영속화를 지원하는 스트리밍 증분 커서 리더(`src/collectors/agents/stream.ts`)를 구현한다.
+  - [x] Claude Code(`claude.ts`), Codex CLI(`codex.ts`), Antigravity(`antigravity.ts`, 로컬 CLI·원격 `jetski` 다중 세그먼트 경로 포함) 네이티브 로그 어댑터 3종과 통합 수집기(`src/collectors/agents/index.ts`)를 구현해 `cwd`·파일 경로 기준으로 `repo_id`·Workstream에 매핑하고 `daytrace scan`에 연결한다.
+  - [x] 파일 전체 덤프·대용량 stdout·배열/base64 이미지 블록을 스트리밍 제거하고 재귀 시크릿 마스킹을 적용해 원자적으로 `.json.gz`를 저장하는 Tier 2 Distiller(`src/collectors/agents/distiller.ts`)를 구현한다.
+  - [x] `wmux` 로컬 DB가 존재할 때만 읽기 전용(`readOnly: true`)으로 관제탑 이름·별칭을 보강하는 선택 어댑터(`src/collectors/wmux.ts`)를 구현한다(`wmux` 미설치 시 무오류 통과).
+- **기준 검증**: `npm run check` (11스위트 **19/19 테스트 전부 통과** — 스트리밍 UTF-8/부분쓰기/truncate/초대형라인, 3대장 네이티브 로그 압축·재귀 마스킹·증분 병합, `wmux` 유무 테스트 포함) 및 `npm pack --dry-run` (43파일, 35.8 kB).
+- **종료 기준**: `wmux`에 초대하지 않은 3대장 세션이 자동 수집되고, 대용량 합성 원본 로그가 수 KB의 Tier 2 `.json.gz`로 정제되며 재스캔 시 증분 구간만 읽는다.
+
+Files:
+- `docs/DESIGN.md` (modified)
+- `docs/IMPLEMENT.md` (modified)
+- `docs/MANUAL_TEST_CHECKLIST.md` (modified)
+- `docs/REQUIREMENTS.md` (modified)
+- `src/cli.ts` (modified)
+- `src/collectors/agents/antigravity.ts` (added)
+- `src/collectors/agents/claude.ts` (added)
+- `src/collectors/agents/codex.ts` (added)
+- `src/collectors/agents/distiller.ts` (added)
+- `src/collectors/agents/index.ts` (added)
+- `src/collectors/agents/stream.ts` (added)
+- `src/collectors/wmux.ts` (added)
+- `src/index.ts` (modified)
+- `test/agents-collector.test.ts` (added)
 
 ## Phase 4 — `gh` Private Repo 원격 동기화, 클라우드 Outbox 및 Cold Archive Lazy Fetch: planned
 
@@ -170,8 +186,8 @@ Refs: RQ-01, RQ-02, RQ-03, RQ-04, RQ-05, RQ-06, RQ-07, RQ-08, RQ-09, RQ-10, RQ-1
 
 이 프로젝트의 현재 인계는 이 블록 하나다. 이전 내용은 git 이력에 남는다.
 
-- **현재 상태 (2026-12-18)**: Phase 2(워크스페이스 탐색·보안 프로필, 비침습 Git 스캐너, 삭제 브랜치 6전략+`reflog` 추적, git-ignored `.docatlas/private/*` 파일시스템 스캔, `daytrace scan` CLI) 구현 및 검증(9스위트 17/17 통과) 완료.
-- **완료**: v0.1 기준 문서 확정(`95313c8`), Phase 0(`45d3e99`, 리뷰 보완 `695fe34`), Phase 1(`6a7592f`), Phase 2 구현·검증.
-- **다음 단계**: Phase 2 리뷰 여부 확인 후 Phase 3(에이전트 3대장 스트리밍 네이티브 로그 파서, Tier 2 Distiller `.json.gz`, 선택적 `wmux` 읽기 전용 보강) 구현 착수.
+- **현재 상태 (2026-12-19)**: Phase 3(에이전트 3대장 스트리밍 네이티브 로그 파서, Tier 2 `.json.gz` Distiller, 선택적 `wmux` 읽기 전용 보강 및 `daytrace scan` 통합) 구현 및 검증(11스위트 19/19 통과) 완료.
+- **완료**: v0.1 기준 문서 확정(`95313c8`), Phase 0(`45d3e99`, 리뷰 보완 `695fe34`), Phase 1(`6a7592f`), Phase 2(`d527f4b`), Phase 1~2 리뷰 수정(`66fa86b`), Phase 3 구현·검증.
+- **다음 단계**: Phase 3 리뷰 여부 확인 후 Phase 4(`gh api` Private Repo 단일 원본 동기화, `daytrace init`/`doctor`/`sync`, 클라우드 Outbox 및 Tier 2 Lazy Fetch) 구현 착수.
 - **차단 요소**: 없음.
-- **기준 커밋**: `6a7592f` (Phase 2 커밋 반영 직전 기준).
+- **기준 커밋**: `66fa86b` (Phase 3 커밋 반영 직전 기준).

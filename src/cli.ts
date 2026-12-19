@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { scanAgentLogs, type AgentLogsScanResult } from './collectors/agents/index.js';
 import { scanWorkspaces } from './collectors/git.js';
 import {
   detectEnvKind,
@@ -75,8 +76,8 @@ export function formatHelp(version: string): string {
     '  daytrace --help | -h',
     '',
     'Implemented commands:',
-    '  scan [--root <dir>] [--profile personal|work] [--policy full|summary-only|local-only] [--gh-pr]',
-    '                      Incrementally scan Git repos, deleted branches, and docatlas docs',
+    '  scan [--root <dir>] [--profile personal|work] [--policy full|summary-only|local-only] [--gh-pr] [--no-agents]',
+    '                      Incrementally scan Git repos, deleted branches, docatlas docs, and 3-agent logs',
     '',
     'Planned commands (v0.1 roadmap):',
     '  init                Register workspaces and connect <user>/daytrace-store (Phase 4)',
@@ -125,7 +126,13 @@ function parseFlagValues(argv: readonly string[], flag: string): ParsedFlagResul
   return { values };
 }
 
-function emitError(io: CliIo, jsonMode: boolean, code: string, message: string, extra: Record<string, unknown> = {}): number {
+function emitError(
+  io: CliIo,
+  jsonMode: boolean,
+  code: string,
+  message: string,
+  extra: Record<string, unknown> = {},
+): number {
   if (jsonMode) {
     io.stdout(JSON.stringify({ ok: false, error: code, message, ...extra }) + '\n');
   } else {
@@ -134,7 +141,7 @@ function emitError(io: CliIo, jsonMode: boolean, code: string, message: string, 
   return 1;
 }
 
-function handleScanCommand(argv: readonly string[], jsonMode: boolean, io: CliIo): number {
+async function handleScanCommand(argv: readonly string[], jsonMode: boolean, io: CliIo): Promise<number> {
   const rootsRes = parseFlagValues(argv, '--root');
   if (rootsRes.error) return emitError(io, jsonMode, 'invalid_argument', rootsRes.error);
   const profileRes = parseFlagValues(argv, '--profile');
@@ -146,6 +153,7 @@ function handleScanCommand(argv: readonly string[], jsonMode: boolean, io: CliIo
   const profileRaw = profileRes.values[0];
   const policyRaw = policyRes.values[0];
   const enableGhPr = argv.includes('--gh-pr');
+  const skipAgents = argv.includes('--no-agents');
 
   if (profileRaw && profileRaw !== 'personal' && profileRaw !== 'work') {
     return emitError(
@@ -223,6 +231,15 @@ function handleScanCommand(argv: readonly string[], jsonMode: boolean, io: CliIo
       enableGhPrLookup: enableGhPr,
     });
 
+    const agents: AgentLogsScanResult | null = skipAgents
+      ? null
+      : await scanAgentLogs({
+          store,
+          transcriptCacheDir: paths.transcriptCacheDir,
+          machineId,
+          env,
+        });
+
     if (jsonMode) {
       io.stdout(
         JSON.stringify({
@@ -232,6 +249,7 @@ function handleScanCommand(argv: readonly string[], jsonMode: boolean, io: CliIo
           env,
           repos_scanned: repos.length,
           repos,
+          agents,
         }) + '\n',
       );
     } else {
@@ -239,6 +257,11 @@ function handleScanCommand(argv: readonly string[], jsonMode: boolean, io: CliIo
       for (const r of repos) {
         io.stdout(
           `  - ${r.repo_id} (${r.policy}): ${r.active_branches.length} active, ${r.deleted_branches.length} deleted, ${r.docs_found} docs (+${r.events_inserted} events)\n`,
+        );
+      }
+      if (agents) {
+        io.stdout(
+          `Agent logs: ${agents.files_checked} file(s) checked, ${agents.sessions_updated} session(s) updated (+${agents.events_inserted} events, ${agents.wmux_enriched} wmux-enriched)\n`,
         );
       }
     }
@@ -285,7 +308,7 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
 
     if (firstPositional === 'scan') {
       const cmdIdx = argv.indexOf('scan');
-      return handleScanCommand(argv.slice(cmdIdx + 1), jsonMode, io);
+      return await handleScanCommand(argv.slice(cmdIdx + 1), jsonMode, io);
     }
 
     const plannedPhase = PLANNED_COMMANDS[firstPositional];
