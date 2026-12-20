@@ -11,7 +11,8 @@ import { defaultCodexHome } from './collectors/agents/codex.js';
 import { defaultAntigravityRoots } from './collectors/agents/antigravity.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readPackageVersion } from './core/version.js';
+export { readPackageVersion };
 import { scanAgentLogs, type AgentLogsScanResult } from './collectors/agents/index.js';
 import { scanWorkspaces } from './collectors/git.js';
 import {
@@ -48,33 +49,12 @@ const ALL_COMMANDS = [
   ...MEMORY,
 ];
 
-export function readPackageVersion(): string {
-  let dir = path.dirname(fileURLToPath(import.meta.url));
-  for (let depth = 0; depth < 4; depth++) {
-    const pkgPath = path.join(dir, 'package.json');
-    if (fs.existsSync(pkgPath)) {
-      try {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
-          name?: string;
-          version?: string;
-        };
-        if (pkg.name === 'daytrace' && pkg.version) return pkg.version;
-      } catch {
-        // Continue walking up
-      }
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return '0.0.0';
-}
-
 export function formatHelp(version: string): string {
   return [
     `daytrace v${version} — Personal cross-repo working memory for developers & AI coding agents`,
     '',
     'Usage:',
+    '  npx -y daytrace bootstrap --store OWNER/daytrace-store --store-account LOGIN',
     '  daytrace <command> [options]',
     '  daytrace --version | -v',
     '  daytrace --help | -h',

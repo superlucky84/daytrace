@@ -14,7 +14,7 @@
 
 ### M-01. 크로스 플랫폼 제로-빌드 실행 확인 (`RQ-16`, `DC-01`, `DC-08`)
 - **사전 조건**: Node 24 LTS가 설치된 macOS 로컬 머신 및 Linux 클라우드 VM.
-- **절차**: `daytrace --version` 및 `daytrace --help`를 각각 실행한다.
+- **절차**: 전역 CLI가 없는 빈 폴더에서 `npx daytrace --version` 및 `npx daytrace --help`를 각각 실행한다. `npx -y daytrace bootstrap --store OWNER/daytrace-store --store-account LOGIN --offline`으로 설치한 세 스킬의 버전 고정 명령을 확인한다. 공개 npm 검증은 모의 레지스트리 테스트와 구분한다.
 - **합격 기준**: 네이티브 C++ 컴파일 과정 없이 즉시 실행되고, 명령 목록과 버전이 출력되며 종료 코드 0을 반환한다.
 
 ### M-02. 초기 설정 및 진단 (`RQ-09`, `DC-03`, `DC-14`)

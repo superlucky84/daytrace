@@ -245,3 +245,7 @@ test/                     # 단위·경계·성능·멀티머신 통합 테스�
 
 ## Phase 8.1 에이전트 자동 관리
 Codex, Claude Code, Antigravity의 공통 스킬은 허용된 종료 작업에서 `capture --root . --maintenance --json`을 호출한다. CLI는 동기화 성공 후 같은 DAYTRACE_HOME에서 예약 실행과 완료 기록을 공유한다. archive와 gc는 각각 24시간, compact는 UTC 달력 월을 기준으로 한다. 실패한 작업은 완료를 기록하지 않는다. 세션 수집을 제외한 실행은 자동 관리도 생략한다.
+
+## v0.1.1 npm 배포
+
+DC-08에 따라 빌드된 dist와 bin을 npm에 배포한다. bootstrap과 skill install은 실행 패키지 버전을 읽어 각 명령을 npx -y daytrace@VERSION 형식으로 생성한다. 새 VM은 환경 초기화 시 bootstrap을 호출한다.

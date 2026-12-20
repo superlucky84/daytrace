@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import { execFile, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import { createServer } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { it } from 'node:test';
+import { promisify } from 'node:util';
+
+it('bootstraps three version-pinned skills from a clean npx cache without a global CLI', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'daytrace-npx-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = {
+    HOME: home,
+    PATH: path.dirname(process.execPath) + path.delimiter + '/usr/bin:/bin',
+    npm_config_cache: path.join(home, 'cache'),
+    npm_config_audit: 'false',
+    npm_config_update_notifier: 'false',
+  };
+  const [pkg] = JSON.parse(
+    execFileSync('npm', ['pack', '--ignore-scripts', '--offline', '--json', '--pack-destination', home], {
+      env: { ...env, npm_config_cache: path.join(home, 'pack-cache') },
+      encoding: 'utf8',
+    }),
+  );
+  const { version, integrity, filename } = pkg;
+  const data = fs.readFileSync(path.join(home, filename));
+  let downloads = 0;
+  const server = createServer((req, res) => {
+    if (req.url === '/daytrace') {
+      res.setHeader('content-type', 'application/json');
+      res.end(
+        JSON.stringify({
+          name: 'daytrace',
+          'dist-tags': { latest: version },
+          versions: {
+            [version]: {
+              name: 'daytrace',
+              version,
+              bin: { daytrace: 'bin/daytrace.js' },
+              dist: { integrity, tarball: registry + filename },
+            },
+          },
+        }),
+      );
+    } else if (req.url === '/' + filename) {
+      downloads++;
+      res.end(data);
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  t.after(() => server.close());
+  await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const registry = 'http://127.0.0.1:' + addr.port + '/';
+  const run = async (...args: string[]) =>
+    (
+      await promisify(execFile)('npx', ['-y', ...args], {
+        cwd: home,
+        env: { ...env, npm_config_registry: registry },
+        timeout: 30000,
+      })
+    ).stdout.trim();
+  assert.equal(await run('daytrace', '--version'), version);
+  assert.ok(downloads > 0);
+  assert.match(await run('daytrace', '--help'), /bootstrap/);
+  const result = JSON.parse(
+    await run(
+      'daytrace',
+      'bootstrap',
+      '--offline',
+      '--store',
+      'personal/memory',
+      '--store-account',
+      'personal',
+      '--json',
+    ),
+  );
+  assert.equal(result.installed.length, 3);
+  for (const file of result.installed) {
+    const body = fs.readFileSync(file, 'utf8');
+    assert.ok(body.includes('npx -y daytrace@' + version + ' capture --root . --maintenance --json'));
+  }
+  assert.ok(JSON.parse(await run('daytrace@' + version, 'recent', '--fast', '--json')).ok);
+});

@@ -282,3 +282,14 @@ Files:
 - Phase 7, 8, 8.1 구현을 완료하고 Node 24에서 `npm run check` 62개 테스트를 통과했다.
 - 다음 단계는 [배포 후 실사용 검증](MANUAL_TEST_CHECKLIST.md)이다. 실기기 검증 결과는 자동 테스트와 구분해 기록한다.
 - 연도별 보관을 사용하기 전에 모든 기기의 CLI를 업데이트한다.
+
+## v0.1.1 npm 배포
+
+- 공통 스킬의 npx 실행 전환과 빈 환경 설치를 검증한다. M-01의 실제 npm 검증은 게시 후 진행한다.
+- Node 24에서 63개 테스트 통과. npm pack과 npx 캐시를 분리하고 임시 레지스트리에서 실제 다운로드, 버전 확인, 도움말, bootstrap, 스킬 버전 고정, recent 실행을 검증했다.
+- `npm publish --dry-run` 통과. 공개 레지스트리 게시와 공개 M-01은 npm 계정 인증 후 확인한다.
+
+Files:
+- `src/core/version.ts`, `test/npx.test.ts` (new)
+- `src/cli.ts`, `src/skills/install.ts`, `test/bootstrap.test.ts`, `package.json`, `package-lock.json` (modified)
+- `README.md`, `docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/IMPLEMENT.md`, `docs/MANUAL_TEST_CHECKLIST.md` (modified)

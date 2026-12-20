@@ -1,24 +1,21 @@
 # daytrace
 Personal cross-repo working memory for developers and AI coding agents — track git activity, deleted branches, docs, and Claude/Codex/Antigravity sessions across machines.
 
-## Install a GitHub release
+## Set up with npx
 
-Use Node.js 24 LTS, npm, Git and an authenticated GitHub CLI. Node.js 22.13+ also enables the built-in SQLite module by default. Upgrade all clients before enabling automatic maintenance. Use a private store you control and replace OWNER and LOGIN below.
+Use Node.js 24 LTS, npm and an authenticated GitHub CLI. Node.js 22.13+ enables SQLite by default. Older Node 22 builds that gate SQLite require the experimental SQLite flag. Use a private store you control. Replace OWNER and LOGIN with the repository owner and the GitHub account authorized to access it.
 
 ```sh
-git clone --depth 1 --branch v0.1.0 https://github.com/superlucky84/daytrace.git daytrace-v0.1.0
-cd daytrace-v0.1.0
-bash scripts/bootstrap.sh --store OWNER/daytrace-store --store-account LOGIN --offline
-export PATH="$HOME/.local/bin:$PATH"
-daytrace --version
-daytrace doctor
+npx daytrace --version
+npx -y daytrace bootstrap --store OWNER/daytrace-store --store-account LOGIN
+npx -y daytrace doctor --json
 ```
 
-The build downloads npm dependencies. The offline flag skips GitHub access during setup. Run `daytrace bootstrap` after authentication to pull existing context.
+Bootstrap installs the Codex, Claude Code and Antigravity skills for the current user. Their commands use the exact npm version that installed them. Re-run bootstrap with `npx -y daytrace@latest bootstrap --store OWNER/daytrace-store --store-account LOGIN` to upgrade. Update all clients before enabling automatic maintenance.
 
 ## Sync with a private GitHub store
 
-Use Node.js 22.13+ and an authenticated GitHub CLI. Run `npm ci && npm run build` in the source checkout. The examples use the installed `daytrace` command. From a checkout, use `node bin/daytrace.js` instead.
+For the remaining examples, replace the leading `daytrace` with `npx -y daytrace` when using npm. From a source checkout, build with `npm ci && npm run build` and run `node bin/daytrace.js`.
 
 ```sh
 daytrace init --root ~/work --profile work
@@ -36,7 +33,7 @@ Sync pulls the catalog and three calendar months of events. If access fails, kee
 
 ## One destination across accounts and fresh VMs
 
-Use a trusted checkout, Node.js 22.13+ with SQLite enabled, npm and a recent GitHub CLI. Choose a private repository where storing this information is permitted. In the examples, replace OWNER and LOGIN with the repository owner and your selected GitHub login.
+Use Node.js 22.13+ with SQLite enabled, npm and a recent GitHub CLI. Choose a private repository where storing this information is permitted. In the examples, replace OWNER and LOGIN with the repository owner and your selected GitHub login.
 
 ```sh
 daytrace init --store OWNER/daytrace-store --store-account LOGIN --root ~/work --profile work
@@ -46,14 +43,13 @@ daytrace doctor
 
 With a fixed store, omitting `--store-account` lets an authorized active account access the same destination. Specifying a login uses that account for Daytrace only. Authenticate the selected login separately on each machine. Daytrace never changes the active login or writes a token to settings or skills. A missing credential or denied repository stops sync and leaves pending work in the outbox. There is no fallback destination.
 
-When provisioning a new environment, put these commands in its persistent setup script. Make the trusted checkout available first and keep the bin directory on the runtime PATH.
+For ephemeral VMs, configure the following command once in the environment startup script. Run it as the agent user before skills are discovered.
 
 ```sh
-export PATH="$HOME/.local/bin:$PATH"
-bash /path/to/daytrace/scripts/bootstrap.sh --store OWNER/daytrace-store --store-account LOGIN
+npx -y daytrace@0.1.1 bootstrap --store OWNER/daytrace-store --store-account LOGIN --offline
 ```
 
-The script builds and installs the CLI in `~/.local` by default. If the CLI is already installed, use `daytrace bootstrap` with the same flags. This installs managed Codex, Claude and Antigravity skills and pulls the catalog and three months of events. It does not upload logs, register the current directory or create a repository automatically. Add `--offline` to skip GitHub access during CLI configuration. Building still requires npm dependencies. After login, rerun `daytrace bootstrap` to pull context.
+The offline flag skips GitHub setup requests. npm still requires the package in its cache or network access. Bootstrap does not upload logs, register a workspace or create a repository. After authentication the skill uses `recent --pull` to load context. Keep credentials in the environment's secret manager.
 
 Use `daytrace skill install --publish` to explicitly publish the portable settings and bundled templates. No workspace paths or machine IDs are published by that command. Remote skill contents must match the bundled templates. Modified remote instructions are ignored. A preexisting unmanaged local skill is preserved.
 

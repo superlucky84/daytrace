@@ -1,3 +1,4 @@
+import { readPackageVersion } from '../src/core/version.js';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -50,8 +51,17 @@ esac
   for (const file of installed) {
     const body = fs.readFileSync(file, 'utf8');
     assert.match(body, /personal\/memory/);
-    for (const command of ['recent', 'recall', 'checkpoint', 'capture'])
-      assert.ok(body.includes('daytrace ' + command));
+    for (const command of [
+      'doctor',
+      'bootstrap',
+      'recent',
+      'recall',
+      'show',
+      'scan',
+      'checkpoint',
+      'capture',
+    ])
+      assert.ok(body.includes('npx -y daytrace@' + readPackageVersion() + ' ' + command));
     assert.match(body, /capture --root \. --maintenance --json/);
     assert.match(body, /capture --root \. --no-agents --json/);
     assert.doesNotMatch(body, /scoped|untrusted/);
