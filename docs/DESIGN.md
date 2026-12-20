@@ -1,7 +1,7 @@
 # daytrace — 설계 문서
 
-- 상태: v0.1 설계 확정 (`DC-01`~`DC-14` 완료, Phase 1~3 구현됨 / Phase 4~7 예정)
-- 갱신일: 2026-12-19
+- 상태: v0.1 설계 확정 (`DC-01`~`DC-14` 완료), Phase 0~8.2 구현됨, Phase 9(v0.1.4) 설계 확정
+- 갱신일: 2026-12-20
 - 기준 요구사항: [요구사항 문서](REQUIREMENTS.md)
 - 연결 문서: [구현 계획](IMPLEMENT.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -29,8 +29,8 @@
 ```
 
 ### 실행 모드 분리
-- **상시 로컬 머신 (회사 맥 · 집 맥)**: macOS `launchd`(또는 cron)가 5~10분마다 `daytrace scan && daytrace sync`를 One-shot으로 실행한다. 상주 데몬을 띄우지 않는다.
-- **임시 클라우드 VM (Antigravity 등)**: 데몬 없이 글로벌 스킬 또는 사용자가 작업 시작 시 `recall`/`recent`(원격 pull 포함), 커밋·단계 완료·종료 시 `capture && sync`(Tier 1 + Tier 2 push)를 실행한다.
+- **상시 로컬 머신 (회사 맥 · 집 맥)**: `daytrace setup`을 한 번 실행한다. macOS `launchd`가 로그인 직후와 주기마다 등록된 모든 루트에 `capture`를 One-shot으로 실행하고, Claude Code 훅이 응답 종료마다 백그라운드 `capture`를 요청한다. 상주 데몬을 띄우지 않는다(Phase 9).
+- **임시 클라우드 VM (Claude Code on the web, Antigravity 등)**: 환경 시작 스크립트의 `daytrace cloud-init`이 체크아웃 상위 폴더를 등록하고 스킬과 Claude Code 훅을 설치한다. 데몬 없이 훅과 스킬이 작업 중·종료 시 `capture`(Tier 1 + Tier 2 push)를, 작업 시작 시 `recent --pull`/`recall`을 실행한다(Phase 9).
 
 ## 2. 데이터 모델 및 3단 보관 구조
 
@@ -56,7 +56,7 @@
 4. **`Workstream` (1급 작업 맥락 단위)**
    - 브랜치 수명에 종속되지 않는 작업 단위.
    - 필드: `workstream_id`, `title`, `status` (`active` | `merged` | `paused` | `archived`), `summary`, `open_items[]`, `tags[]`, `repos[]`, `branches[]` (`name`, `state`: `active` | `merged_deleted` | `deleted_unmerged`, `merged_pr`, `merged_sha`, `last_seen_at`), `docs[]` (`repo_id`, `rel_path`, `kind`: `shared` | `private`), `sessions[]` (`provider`, `session_id`, `transcript_ref`), `last_activity_at`.
-   - **동일 `workstream_id` 동시 갱신 병합 규칙 (필드별 합집합)**: 단순 LWW 덮어쓰기를 금지하고, `repos`·`tags`·`open_items`는 합집합, `branches`는 `(repo_id, name)` 키로 최신 상태 우선 병합, `docs`는 `(repo_id, rel_path)` 키로 합집합, `sessions`는 `(provider, session_id)` 키로 합집합, `title`/`summary`/`status`는 `last_activity_at`이 최신인 쪽을 채택한다.
+   - **동일 `workstream_id` 동시 갱신 병합 규칙 (필드별 합집합)**: 단순 LWW 덮어쓰기를 금지하고, `repos`·`tags`·`open_items`는 합집합, `branches`는 `(repo_id, name)` 키로 최신 상태 우선 병합, `docs`는 `(repo_id, rel_path)` 키로 합집합, `sessions`는 `(provider, session_id)` 키로 합집합, `title`은 `last_activity_at`이 최신인 쪽을 채택한다. Phase 9부터 `summary`는 `(summary_rank, summary_at)`이 큰 쪽, `status`·`state_note`는 `status_at`이 최신인 쪽을 채택한다(값이 없으면 `last_activity_at`). `commits`는 SHA, `files`·`prompts`는 값 기준 합집합 후 최신순 상한을 적용한다.
 
 ### 2.2 3단 보관 구조 (성능 · 클라우드 보존 · 보안 균형)
 
@@ -76,10 +76,11 @@
   2. 스캔 주기 사이에 생성·머지·삭제된 단명 브랜치는 `git reflog`의 `checkout: moving from <branch>` / `branch: Created` 기록을 보조 탐색해 보완한다.
   3. 이전 활성 브랜치가 사라진 것을 감지하면 다음 순서로 행방을 판정한다:
      - 분기 이후 추가 커밋이 0건(`commit_count === 0`)인 빈 브랜치는 `deleted_unmerged`로 분류해 `is-ancestor` 오판을 방지한다.
-     - `git merge-base --is-ancestor <last_head_sha> <default_branch>` 확인 → 일반/FF 머지 판정 (`merged_deleted`).
+     - `git merge-base --is-ancestor <last_head_sha> <default_branch>` 확인 → 일반/FF 머지 판정 (`merged_deleted`). Phase 9부터 로컬 기본 브랜치와 `refs/remotes/origin/<default>`를 모두 대상으로 확인한다(로컬 main이 오래된 상태 대비).
      - `gh pr list --head <branch_name> --state merged` 조회 가능 시 PR 번호·머지 커밋 우선 매칭(Rebase-and-merge 포함).
      - `git patch-id` 및 기본 브랜치 최근 커밋(브랜치 생성 시각 이후)의 변경 파일 Jaccard 유사도 최고 점수 후보 + 브랜치명 힌트 대조 → Squash/Rebase 머지 판정 (`merged_deleted`).
      - 위 근거가 모두 없으면 `deleted_unmerged`로 기록하되, 마지막 `head_sha`, 변경 파일 목록, 연결된 `docatlas` 문서 경로를 그대로 유지한다.
+  4. (Phase 9) 브랜치 목록 조회(`for-each-ref`)가 실패한 스캔은 빈 목록으로 취급하지 않는다. 해당 저장소의 브랜치 이벤트·삭제 판정·스냅샷 저장을 건너뛰고 다음 스캔에서 다시 판단한다.
 - **`docatlas` 문서 연결 (파일시스템 직접 스캔)**:
   - 공유 문서(`docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/IMPLEMENT.md`, `docs/MANUAL_TEST_CHECKLIST.md`)뿐 아니라 **항상 git-ignored 상태인 개인 문서(`.docatlas/private/<feature>/*`)도 `git diff`가 아닌 파일시스템 스캔(`mtime` + 최근 활성 브랜치/커밋 시각 상관)**으로 수집해 Workstream에 연결한다.
 
@@ -96,7 +97,7 @@
 
 ### 4.1 2단계 검색 (장기 누적 `O(1)` 보장)
 1. **1단계 — 로컬 SQLite FTS5 (`tokenize='trigram'`) + 한국어 조사 스트리핑 + 2글자 하이브리드 + 시간 감쇠 (~1~20ms)**
-   - `Workstream` 제목·요약·태그(한/영)·저장소명·브랜치명·문서 경로 전체 컬럼을 `trigram` FTS5 테이블에 인덱싱한다.
+   - `Workstream` 제목·요약·태그(한/영)·저장소명·브랜치명·문서 경로 전체 컬럼을 `trigram` FTS5 테이블에 인덱싱한다. Phase 9부터 `context_text` 컬럼에 Git 상태 문구, 최근 커밋 제목, 변경 파일 경로, 세션 첫 요청·제목을 추가 인덱싱한다.
    - **한국어 조사·어미 스트리핑**: 질의 토큰에 붙은 대표 한국어 조사/어미(`은/는/이/가/을/를/에/에서/으로/로/와/과/도/만/의/하던/했던` 등)를 경량 제거해 원형 토큰을 추출하고, 원문 토큰과 함께 `OR` 검색한다(예: `"결제가"` → `"결제"`, `"재시도는"` → `"재시도"`, `"토큰에서"` → `"토큰"`).
    - **2글자 토큰 보조 매칭**: FTS5 `trigram`은 3글자 이상만 매칭하므로 2글자 토큰은 `LIKE ... ESCAPE '\\'`(`%`, `_` 이스케이프) `OR` 결합 + `ORDER BY last_activity_at DESC LIMIT 60`으로 전체 컬럼(`title`, `summary`, `tags`, `repos`, `branches`, `docs`)에서 후보를 합집합한다.
    - 점수식: `BM25(trigram) + token_match_bonus + recency_decay(last_activity_at)`로 최근 작업에 가산점을 부여하고 상위 **10~20개 후보 카드**(총 2~4KB)를 추출한다.
@@ -138,6 +139,7 @@
   - `HTTP 401` / `403` / `404` 또는 네트워크 단절 시 권한 우회를 시도하지 않는다.
   - 현재 `gh` 계정, 대상 저장소명, 원인(예: 프로젝트 리소스 미첨부, 계정 불일치, 저장소 미생성)을 명확히 경고한다.
   - 새 이벤트와 정제 대화는 로컬 Outbox(`$DAYTRACE_HOME/outbox/`)에 안전하게 보류하며, 권한 확보 후 `daytrace sync` 재실행 시 멱등 병합으로 유실 없이 반영한다.
+- **변경 없는 동기화 비용 (Phase 9)**: 월별 이벤트 파일·카탈로그·manifest는 마지막으로 보낸 내용의 digest를 `sent:<repo>:<path>` 영수증으로 남기고 같으면 PUT하지 않는다. 가져오기는 저장소 루트 트리와 `events` 하위 트리 SHA로 바뀐 파일만 내려받고 `pulled:<path>`에 blob SHA를 기록한다. 트리 API를 쓸 수 없으면 이전 방식으로 폴백한다. 원격 트리에 없는 월 파일은 영수증과 관계없이 다시 보낸다.
 - **시크릿 필터링**: Tier 1·Tier 2 생성 단계에서 사용자 텍스트뿐 아니라 `tool_call` 인자·경로까지 재귀적으로 검사해 GitHub 토큰(`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), API 키(`sk-`, `AKIA...`), `Bearer` 토큰, JWT(`eyJ...`), `.env` 비밀 대입(`*_TOKEN=`, `*_SECRET=`, `*_KEY=`, `PASSWORD=`)을 자동 마스킹(redaction)한다.
 
 ### 5.3 워크스페이스 보안 프로필 (`DC-10`)
@@ -150,11 +152,14 @@
 
 | 명령 | 용도 |
 | --- | --- |
+| `daytrace setup` | (Phase 9) 로컬 한 번 설정: 루트 등록, 스킬·훅 설치, 원격 연결, 첫 수집, macOS 반복 수집 |
+| `daytrace cloud-init` | (Phase 9) 클라우드 환경 시작 스크립트용: 체크아웃 상위 폴더 자동 등록, 스킬·훅 설치, 최선 노력 첫 수집 |
+| `daytrace hook stop\|session-end` | (Phase 9) Claude Code 훅 진입점: 즉시 종료하고 백그라운드 `capture`를 요청 |
 | `daytrace init` | 워크스페이스 루트·프로필 등록 및 `<user>/daytrace-store` 점검/생성(사용자 동의 후) |
 | `daytrace doctor` | `gh` 로그인 계정, 저장소 접근 권한, 3대장 로그 경로, Outbox 대기 건수 진단 |
 | `daytrace scan` | Git·`docatlas`·3대장 로그 증분 스캔 및 로컬 인덱스 갱신 |
 | `daytrace sync` | Outbox 반영 + 머신별 이벤트 push/pull + 요약 카탈로그 동기화 |
-| `daytrace capture` | 클라우드/수동 체크포인트용 `scan + distill + sync` 단발 실행 |
+| `daytrace capture` | 클라우드/수동 체크포인트용 `scan + distill + sync` 단발 실행 (Phase 9: `--root` 없으면 등록된 모든 루트) |
 | `daytrace recent [--days N] [--repo R]` | 최근 활성/종료 Workstream 목록 조회 |
 | `daytrace recall "<질의>" [--fast] [--json]` | 자연어 기반 저장소·브랜치·문서·맥락 복원 |
 | `daytrace show <workstream-id> [--transcript]` | 상세 타임라인 조회 및 Tier 2 정제 대화 Lazy Fetch |
@@ -167,24 +172,26 @@
 
 ## 7. 모듈 경계 및 TypeScript 빌드 계약 (`DC-08`)
 
-- 소스 언어는 **TypeScript (ESM, strict)**, 최소 지원 런타임은 **`engines.node >= 22.5.0`**(`node:sqlite` 내장 기준)이다.
+- 소스 언어는 **TypeScript (ESM, strict)**, 최소 지원 런타임은 **`engines.node >= 22.13.0`**(`node:sqlite`를 실험 플래그 없이 쓰는 기준, Phase 9에서 22.5.0에서 상향)이다.
 - `tsc`로 `src/**/*.ts`를 `dist/**/*.js`로 컴파일해 배포하며, `bin/daytrace.js`가 컴파일된 `dist/cli.js`를 실행한다. 런타임 의존성은 0개(네이티브 C++ 애드온 0개)를 유지하고, `package.json`의 `"files"` 화이트리스트로 `spikes/`·`docs/evidence/`가 npm 패키지에 포함되지 않게 차단한다.
 
 ```text
 bin/daytrace.js           # 실행 진입점 (dist/cli.js 호출, 종료 코드 처리)
 src/
   ├─ cli.ts               # 인자 파싱, 서브커맨드 라우터, --json stdout 계약
+  ├─ retention.ts         # stats, gc, archive, compact, 자동 유지 관리
   ├─ core/                # types.ts, event-id.ts, redaction.ts, merge.ts, jsonl.ts, paths.ts
   ├─ store/               # db.ts (node:sqlite FTS5 trigram), search.ts (한글 스트리핑·점수화)
   ├─ collectors/
   │   ├─ workspace.ts     # 심볼릭 링크 안전 워크스페이스 탐색, 보안 프로필 우선순위 해석
   │   ├─ docatlas.ts      # 공유 docs/* 및 git-ignored .docatlas/private/* FS 직접 스캔
   │   ├─ git.ts           # 비침습 Git 스캔, 삭제 브랜치/reflog 추적
+  │   ├─ related.ts       # 여러 저장소에 걸친 세션 연결(Phase 8.2)
   │   ├─ agents/          # stream.ts, claude.ts, codex.ts, antigravity.ts, distiller.ts
   │   └─ wmux.ts          # 선택적 wmux 메타데이터 읽기 전용 보강
-  ├─ sync/                # gh-api.ts (단건/Blobs/409·422/stdin), engine.ts, outbox.ts
-  ├─ ai/                  # provider.ts, summarize.ts, cluster.ts, recall.ts, report.ts
-  └─ skills/              # 글로벌 스킬 템플릿, skill install, macOS launchd schedule
+  ├─ sync/                # gh-api.ts (단건/Blobs/트리/409·422/stdin), engine.ts, outbox.ts, archive.ts
+  ├─ ai/                  # provider.ts(3대장 headless), pipeline.ts(요약·클러스터·Recall), commands.ts(사용자 명령)
+  └─ skills/              # install.ts(스킬), guide.ts(agents help), schedule.ts(launchd), hooks.ts(Claude Code 훅·백그라운드 수집, Phase 9)
 dist/                     # tsc 컴파일 산출물 (npm 배포 포함, git 제외)
 test/                     # 단위·경계·성능·멀티머신 통합 테스트 및 합성 픽스처
 ```
@@ -214,7 +221,7 @@ test/                     # 단위·경계·성능·멀티머신 통합 테스�
 - [x] **DC-07 — 실행 모델**: 데몬 비의존 One-shot CLI 중심 (로컬은 `launchd` 주기 실행, 클라우드는 스킬/사용자 on-demand 실행).
   - *근거*: `launchd`가 없는 임시 Linux 클라우드 VM에서도 동일한 코드 경로로 동작해야 한다.
   - *검증 연결*: Phase 5 `launchd` / 클라우드 원샷 실행 검증 및 M-06, M-09.
-- [x] **DC-08 — 구현 런타임 및 빌드 계약 (2026-12-18 확정)**: Node.js 22.5+ (`engines.node >= 22.5.0`) TypeScript(ES Modules, `src/*.ts` -> `tsc` -> `dist/*.js` 빌드 배포, 내장 `node:sqlite`, 네이티브 C++ 애드온 0개).
+- [x] **DC-08 — 구현 런타임 및 빌드 계약 (2026-12-18 확정)**: Node.js 22.13+ (`engines.node >= 22.13.0`, Phase 9 상향) TypeScript(ES Modules, `src/*.ts` -> `tsc` -> `dist/*.js` 빌드 배포, 내장 `node:sqlite`, 네이티브 C++ 애드온 0개).
   - *근거*: `npx @kimjinwoo/daytrace`로 macOS·Linux·임시 클라우드 VM에서 빌드 없이 즉시 실행 가능하며 Node 22 LTS 전반과 호환되고 `docatlas`·`ctxbin`·`lithent` 생태계와 통일된다.
   - *검증 연결*: Phase 0 `node:sqlite` 실증, Phase 1 `tsc`/CLI, Phase 7 `npm pack` 설치 검증 및 M-01.
 - [x] **DC-09 — AI 요약·클러스터링·Recall 실행 백엔드 (2026-12-18 확정)**: 로컬은 설정된 3대장 CLI(Claude/Codex/Antigravity) headless 호출, 클라우드 VM은 현재 대화 에이전트 스킬 체크포인트 주입 + `--fast`(비-AI) 폴백.
@@ -244,7 +251,7 @@ test/                     # 단위·경계·성능·멀티머신 통합 테스�
 - 예약 유지 관리는 선택 사항이다. 성공한 예약 수집 후 24시간마다 작업별 최대 25건을 원격 확인한다. SQLite에 순회 위치와 보관한 세션 시점을 기록한다. 수동 실행은 제한을 두지 않는다.
 
 ## Phase 8.1 에이전트 자동 관리
-Codex, Claude Code, Antigravity의 공통 스킬은 허용된 종료 작업에서 `capture --root . --maintenance --json`을 호출한다. CLI는 동기화 성공 후 같은 DAYTRACE_HOME에서 예약 실행과 완료 기록을 공유한다. archive와 gc는 각각 24시간, compact는 UTC 달력 월을 기준으로 한다. 실패한 작업은 완료를 기록하지 않는다. 세션 수집을 제외한 실행은 자동 관리도 생략한다.
+Codex, Claude Code, Antigravity의 공통 스킬은 허용된 종료 작업에서 `capture --maintenance --json`(Phase 9 이전: `capture --root . --maintenance --json`)을 호출한다. CLI는 동기화 성공 후 같은 DAYTRACE_HOME에서 예약 실행과 완료 기록을 공유한다. archive와 gc는 각각 24시간, compact는 UTC 달력 월을 기준으로 한다. 실패한 작업은 완료를 기록하지 않는다. 세션 수집을 제외한 실행은 자동 관리도 생략한다.
 
 ## v0.1.1 npm 배포
 
@@ -261,4 +268,40 @@ DC-08에 따라 빌드된 dist와 bin을 npm에 배포한다. bootstrap과 skill
 
 ## Phase 8.2 수집 범위
 
-capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 직접 연결된 경우만 추가한다. 추가 대상은 설정에 등록된 personal/full Git 루트여야 한다. 추가 범위를 대화, AI 요약, 체크포인트의 전송 범위로 사용하지 않는다. 혼합 대화와 분리된 작업 흐름에는 저장소 ID, Git 브랜치, 커밋 제목 및 문서 위치만 포함한다. 로그 없는 환경에서는 capture --root DIR --related-root OTHER로 같은 검사를 거친다.
+capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 직접 연결된 경우만 추가한다. 추가 대상은 설정에 등록된 personal/full Git 루트여야 한다. 추가 범위를 AI 요약, 체크포인트의 전송 범위로 사용하지 않는다. 분리된 작업 흐름에는 저장소 ID, Git 브랜치, 커밋 제목 및 문서 위치만 포함한다. Phase 9부터 혼합 대화는 연결이 성립하면(모든 경로가 등록된 personal/full 저장소로 해석되고 시작 저장소를 포함) 차단하지 않고 시작 저장소의 대화로 업로드한다. OS 임시 폴더(`os.tmpdir()`, `/tmp`) 경로는 저장소 판정에서 중립으로 취급한다. 연결이 성립하지 않으면 이전처럼 `blocked:` 표시로 로컬에만 남긴다. 로그 없는 환경에서는 capture --root DIR --related-root OTHER로 같은 검사를 거친다.
+
+## Phase 9 한 번 설정 자동 수집과 수집 품질 (v0.1.4)
+
+### 9.1 설정 진입점
+- `setup --store OWNER/REPO [--store-account LOGIN] [--personal DIR]... [--work DIR]... [--every 10m] [--no-schedule] [--no-hooks] [--no-agents] [--offline]`
+  - 실행 위치와 무관하다. DIR은 절대경로로 바꿔 등록한다(`--personal`→`personal`/`full`, `--work`→`work`/`summary-only`). 기존 루트는 유지하고 추가만 한다. 첫 실행에 루트가 하나도 없으면 거부한다.
+  - 순서: 설정 저장 → 스킬 설치 → (오프라인이 아니면) 원격 연결·가져오기 → 등록된 모든 루트 첫 수집 → Claude Code 훅 설치 → macOS LaunchAgent 설치. 원격 실패 시 설정·스킬·훅·예약은 남기고 오류를 보고한다(종료 코드 1, Outbox 보류).
+  - LaunchAgent는 `capture --scheduled --maintenance`만 실행하고 `--root`를 넣지 않는다. 실행 시점에 `config.json`의 루트를 읽으므로 루트 추가가 예약을 덮어쓰지 않는다. `RunAtLoad`로 로그인 직후 1회 실행하고 `StandardOutPath`/`StandardErrorPath`를 `$DAYTRACE_HOME/logs/launchd.log`로 둔다. 기존 `schedule install`은 같은 형식으로 동작한다.
+- `cloud-init --store OWNER/REPO [--store-account LOGIN] [--root DIR] [--no-hooks]`
+  - 루트 결정: `--root` → 현재 폴더가 Git 저장소 안이면 그 최상위의 상위 폴더 → 현재 폴더. 시작 스크립트는 체크아웃을 담은 폴더에서 실행되므로 보통 세 번째 경우다. 루트는 `personal`/`full`로 등록한다(이미 등록된 루트의 제한 정책은 완화하지 않는다).
+  - `config.env = 'cloud'`를 기록해 시작 스크립트 단계의 환경변수와 무관하게 클라우드 머신 ID·정책을 유지한다.
+  - 스킬과 훅을 설치하고 원격 연결·가져오기·`--no-agents` 첫 수집을 최선 노력으로 시도한다. 원격 실패는 `warnings`로 보고하고 종료 코드 0을 반환한다(시작 스크립트 실패가 세션 시작을 막지 않게). 인자 오류는 종료 코드 1이다.
+  - 실패 안내에는 비공개 저장소를 환경 설정의 저장소 목록에 추가하라는 힌트를 포함한다.
+- 환경 판정: `DAYTRACE_ENV` → `CODESPACES`·`CLOUD_SHELL`·`ANTIGRAVITY_REMOTE`·`CONTAINER_ID`·`CLAUDE_CODE_REMOTE` → `config.env` 순.
+
+### 9.2 Claude Code 훅과 백그라운드 수집
+- 설치 위치: `$CLAUDE_CONFIG_DIR/settings.json` 또는 `~/.claude/settings.json`. 기존 JSON에 `hooks.Stop`, `hooks.SessionEnd` 항목을 병합한다. 명령 문자열에 `daytrace-hook` 표식이 있는 항목만 교체하므로 반복 실행해도 하나만 남는다. 파일이 올바른 JSON이 아니면 수정하지 않고 경고한다. 임시 파일 후 rename으로 쓴다.
+- 훅 명령: `"<node>" "<안정 CLI>" hook stop|session-end # daytrace-hook`. 안정 CLI는 npx 캐시 대신 `$DAYTRACE_HOME/runtime/<version>/`에 복사한 패키지다(LaunchAgent와 공유).
+- `hook`은 stdin을 읽어 버리고 `dirty` 표식을 남긴 뒤, 살아 있는 수집 잠금이 없으면 분리된 작업자(`capture --hook`)를 띄우고 즉시 0으로 끝난다. 출력은 없다.
+- 작업자: `$DAYTRACE_HOME/capture.lock`을 `O_EXCL`로 잡는다(pid·시각 기록, 죽은 pid 또는 30분 경과는 회수). `dirty`가 있는 동안 반복하되, 직전 시작 후 최소 간격(기본 60초, `DAYTRACE_HOOK_INTERVAL`초)이 지나기를 기다린 뒤 `dirty`를 지우고 등록된 모든 루트에 `capture --maintenance`를 실행한다. `session-end`는 대기 없이 실행한다. 최대 5회 반복 후 종료한다. 출력은 `$DAYTRACE_HOME/logs/capture.log`(1MB 초과 시 `.1`로 교체)에 남긴다.
+- 모든 `capture`는 `meta.last_capture`에 `{at, ok, trigger, error?, outbox}`를 기록한다. `doctor`는 이 값과 등록 루트, 훅·LaunchAgent 설치 여부, 환경, 머신 ID를 보여 준다.
+
+### 9.3 수집 범위와 스킬 명령
+- `capture`에 `--root`가 없으면 등록된 모든 루트가 범위다(등록 루트가 없으면 현재 폴더). 스킬은 `capture --maintenance --json`, `capture --no-agents --json`, `scan --no-agents --json`을 사용한다. `--root .`는 명시 범위가 필요할 때만 쓴다.
+- `scan`·`capture`·`setup`·`cloud-init`·`init`·`bootstrap`은 허용 옵션 목록 밖의 인자를 `invalid_argument`로 거부한다.
+
+### 9.4 요약 필드 분리와 검색 문맥
+- Workstream 선택 필드: `summary_rank`(0 Git 기계 문구, 1 에이전트 응답·요청, 2 AI 요약·체크포인트), `summary_at`, `state_note`, `status_at`, `commits[]`(`sha`, `subject`, `at`, 최신 30개), `files[]`(최신 60개), `prompts[]`(최신 10개).
+- Git 수집기는 `state_note`·`status`·`status_at`과 순위 0 `summary`를 쓴다. 순위가 높은 요약은 순위 0 문구로 바뀌지 않는다. 체크포인트와 AI 요약은 순위 2, 에이전트 세션 응답은 순위 1이다.
+- Claude Code 로그의 `ai-title`을 세션 작업 흐름 제목에 사용한다.
+- 동기화: `summary-only`는 `files`·`prompts`를 제거하고 `commits`는 커밋 제목만 유지한다. `local-only`는 기존처럼 전송하지 않는다.
+- SQLite: `workstreams.context_text` 열과 FTS `context_text` 열을 추가한다. `meta.fts_schema = 2`가 없으면 FTS 테이블을 다시 만들고 전체를 재색인한다.
+
+### 9.5 브랜치 추적 안정화
+- 브랜치 레코드 `last_seen_at`은 스캔 시각이 아니라 `max(head 커밋 시각, 최초 관찰 시각)`이다. 기본 브랜치 작업 흐름도 스캔 시각 대신 Git·문서 시각을 쓴다. 변화가 없는 스캔은 카탈로그를 바꾸지 않는다.
+- 삭제 판정은 로컬 기본 브랜치와 `origin/<default>`를 함께 사용한다.

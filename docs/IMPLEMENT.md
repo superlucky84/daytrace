@@ -1,6 +1,6 @@
 # daytrace — 구현 계획
 
-- 상태: v0.1.0 자동 검증 완료, 배포 후 실사용 검증 예정
+- 상태: v0.1.3 배포, Phase 8.2 자동 검증 완료. Phase 9(v0.1.4) 구현 중
 - 갱신일: 2026-12-20
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -279,6 +279,7 @@ Files:
 
 ## 현재 인계
 
+- (2026-12-20) 최신 작업은 문서 끝의 Phase 9다. 아래는 Phase 8.1 시점 기록이다.
 - Phase 7, 8, 8.1 구현을 완료하고 Node 24에서 `npm run check` 62개 테스트를 통과했다.
 - 다음 단계는 [배포 후 실사용 검증](MANUAL_TEST_CHECKLIST.md)이다. 실기기 검증 결과는 자동 테스트와 구분해 기록한다.
 - 연도별 보관을 사용하기 전에 모든 기기의 CLI를 업데이트한다.
@@ -337,3 +338,20 @@ Files:
 - `src/collectors/agents/index.ts`, `src/collectors/git.ts`, `src/cli.ts`, `src/ai/pipeline.ts`, `src/sync/engine.ts` (modified)
 - `src/skills/guide.ts`, `src/skills/install.ts`, `test/phase7.test.ts`, `test/sync.test.ts` (modified)
 - `README.md`, `docs/IMPLEMENT.md`, `docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/MANUAL_TEST_CHECKLIST.md` (modified)
+
+## Phase 9 — 한 번 설정 자동 수집과 수집 품질 보강 (v0.1.4)
+
+Refs: RQ-02, RQ-03, RQ-04, RQ-07, RQ-08, RQ-10, RQ-11, RQ-16, RQ-17, RQ-18, DC-07, DC-08, DC-10, DC-12, M-06, M-09
+
+- **진입 조건**: v0.1.3과 Phase 8.2가 `npm run check` 67개 통과 상태. 2026-12-20 사용자가 혼합 세션 업로드 규칙 변경과 설정 개편을 승인했다. 구현 전 재현 실험으로 아래 결함을 확인했다: 커밋 제목·파일 경로 검색 0건, 체크포인트 요약이 다음 스캔에서 Git 문구로 교체, 로컬 main이 오래된 squash 머지 삭제를 `deleted_unmerged`로 판정, `for-each-ref` 1회 실패 시 활성 브랜치 전체가 삭제로 기록, 24개월 누적 시 변경 없는 동기화마다 GET 27회·카탈로그 PUT 1회, 오타 옵션 무시, 클라우드에서 `--root .`일 때 다른 체크아웃 미수집·혼합 세션 대화 미업로드, `--schedule`이 마지막 실행 루트만 예약.
+- **구현 체크리스트**:
+  - [ ] 기준 문서 4종에 Phase 9 계약과 혼합 세션 규칙 변경을 먼저 반영한다.
+  - [ ] `scan`·`capture`·`init`·`bootstrap`·`setup`·`cloud-init`의 허용 옵션 검사(RQ-18).
+  - [ ] Workstream 요약 순위·상태 필드 분리, 병합 규칙, `commits`·`files`·`prompts` 수집, FTS `context_text` 마이그레이션, 정책별 전송 제거, Claude `ai-title` 제목(RQ-18, DC-10, DC-12).
+  - [ ] `origin/<default>` 기반 머지 판정, `for-each-ref` 실패 가드, 스캔 시각에 따른 카탈로그 변경 제거(RQ-03, RQ-18).
+  - [ ] 동기화 영수증과 트리 기반 가져오기, 트리 미지원 폴백(RQ-10).
+  - [ ] 혼합 세션 업로드 규칙 변경과 임시 폴더 중립 처리(Phase 8.2 변경).
+  - [ ] `setup`, `cloud-init`, `hook`, 안정 CLI 복사, LaunchAgent `RunAtLoad`·로그·등록 루트 실행, `last_capture`, `doctor` 확장, 환경 판정 보강, 스킬·도움말 명령 갱신(RQ-17).
+  - [ ] README 상단을 로컬 1줄·클라우드 1줄·확인 1줄로 재작성하고 버전 기록은 아래로 내린다. 패키지 0.1.4, `engines.node >= 22.13.0`.
+- **기준 검증**: `npm run check` 전체 통과. 새 테스트: `test/setup.test.ts`(로컬 설정 반복 실행 루트 유지, 클라우드 체크아웃 상위 자동 등록, 훅 병합·멱등·잘못된 JSON 거부, 훅 작업자 잠금·dirty·최소 간격, 여러 저장소를 오간 클라우드 세션의 대화 업로드, 원격 실패 시 cloud-init 종료 코드 0), `test/recall-quality.test.ts`(커밋 제목·파일·첫 요청 검색, 체크포인트 요약 보존, 정책별 필드 제거), `test/branch-tracking.test.ts`(오래된 로컬 main의 squash 머지 판정, Git 실패 가드, 변화 없는 스캔의 카탈로그 불변), `test/sync-cost.test.ts`(24개월 누적 후 변경 없는 동기화 GET·PUT 상한, 트리 미지원 폴백, 원격 파일 누락 재전송), 옵션 오타 거부.
+- **종료 기준**: 위 결함 재현 시나리오가 모두 기대 결과로 바뀌고 기존 테스트가 통과한다. 실제 Claude Code 클라우드 환경과 macOS 재부팅은 [수동 검증](MANUAL_TEST_CHECKLIST.md)의 Phase 9 항목으로 남긴다.

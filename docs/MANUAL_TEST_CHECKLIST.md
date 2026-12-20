@@ -1,7 +1,7 @@
 # daytrace — 수동 검증 체크리스트
 
-- 상태: v0.1.0 배포 후 실사용 검증 예정
-- 갱신일: 2026-12-19
+- 상태: v0.1.0~v0.1.3 실사용 검증 미실시, Phase 9(v0.1.4) 항목 추가
+- 갱신일: 2026-12-20
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [구현 계획](IMPLEMENT.md)
 
 ## 1. 사용 방법
@@ -134,3 +134,16 @@
 
 - [ ] 등록된 개인 저장소 두 개를 한 세션에서 변경하고 시작 저장소에서 capture한다. 두 번째 기기에서 두 이름으로 recall하고 show로 브랜치·문서 위치를 확인한다.
 - [ ] 로그가 없는 VM에서 --related-root를 사용한다. 미등록·회사·제한 저장소는 거부되고 혼합 대화 원문과 무관한 세션은 전송되지 않는지 확인한다.
+
+## Phase 9 한 번 설정 자동 수집 (v0.1.4)
+
+자동 검증은 Linux 임시 홈과 모의 GitHub로 수행한다. 아래 항목은 실제 환경에서 확인한다.
+
+- [ ] **로컬 macOS**: 아무 폴더에서 `npx -y @kimjinwoo/daytrace setup --store OWNER/daytrace-store --store-account LOGIN --personal ~/dev --work ~/work`를 실행한다. `doctor --json`에 두 루트, 훅, LaunchAgent, `last_capture.ok=true`가 보이는지 확인한다.
+- [ ] 다른 폴더에서 `setup ... --personal ~/side`를 다시 실행한 뒤 `~/Library/LaunchAgents/io.daytrace.capture.plist`에 `--root`가 없고 세 루트 모두 다음 주기에 수집되는지 확인한다.
+- [ ] 재부팅 후 로그인만 하고 1분 안에 `$DAYTRACE_HOME/logs/launchd.log`와 `doctor`의 `last_capture.trigger=scheduled`를 확인한다.
+- [ ] Claude Code에서 두 저장소를 오가며 대화하고 응답이 끝난 뒤 1~2분 안에 `last_capture.trigger=hook`과 `recall`로 두 저장소 커밋 제목이 검색되는지 확인한다. 응답 지연이나 훅 오류 표시가 없어야 한다.
+- [ ] **클라우드(Claude Code on the web)**: 환경 설정의 Setup script에 `npx -y @kimjinwoo/daytrace@0.1.4 cloud-init --store OWNER/daytrace-store --store-account LOGIN`을 넣고, 저장소 목록에 작업 저장소 두 개와 `daytrace-store`를 추가한다. 새 대화에서 첫 저장소로 시작해 두 번째 저장소로 옮겨 수정한다.
+- [ ] 대화 중 `doctor --json`에서 등록 루트가 체크아웃 상위 폴더이고 `env=cloud`인지 확인한다. 대화를 끝내고 집 맥에서 `recall`로 두 저장소 작업과 `show ID --transcript` 대화를 확인한다.
+- [ ] `daytrace-store`를 저장소 목록에서 뺀 환경에서 새 대화가 정상 시작되고(시작 스크립트 성공), `doctor`가 원인과 Outbox 보류 건수를 보여 주는지 확인한다.
+- [ ] 회사 루트(`--work`)의 세션 대화와 파일 경로·요청 문구가 원격 `workstreams.json`과 `transcripts/`에 없는지 확인한다.
