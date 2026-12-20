@@ -169,9 +169,17 @@ else if(route.startsWith(repo+'/contents/')){
   const captured = vm.run('bootstrap', '--root', '.', '--capture', '--maintenance');
   assert.equal(captured.sync.outbox, 0);
   assert.equal(captured.maintenance[0].changed, 1);
+  vm.git('init', '-q', '-b', 'main', '../state-ref');
+  vm.git('-C', '../state-ref', 'remote', 'add', 'origin', 'https://github.com/demo/state-ref.git');
+  vm.run('bootstrap', '--root', '.', '--root', '../state-ref');
+  const linked = vm.run('capture', '--root', '.', '--related-root', '../state-ref', '--no-agents');
+  assert.equal(linked.agents, null);
+  assert.equal(linked.repos_scanned, 2);
+  assert.equal(linked.related.workstreams.length, 1);
   fs.rmSync(vm.home, { recursive: true });
   const b = machine('home-b');
   b.run('sync');
+  assert.ok(JSON.stringify(b.run('recall', 'state-ref').results).includes(linked.related.workstreams[0]));
   assert.match(JSON.stringify(b.run('recall', 'retry').results), /feat\/retry-backoff/);
   assert.match(JSON.stringify(b.run('recall', 'cloudrecovery').results), /cloudrecovery/);
   const cached = path.join(b.home, 'data/cache/transcripts/codex-vm-session.json.gz');

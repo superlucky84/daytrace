@@ -70,6 +70,27 @@ npx -y @kimjinwoo/daytrace@0.1.3 bootstrap \
 npx -y @kimjinwoo/daytrace@0.1.2 schedule install --interval 10m --maintenance
 ```
 
+## 여러 저장소를 오가는 작업 (0.1.3 배포 후)
+
+`lithent`에서 시작해 `state-ref`까지 수정한다면 두 저장소를 체크아웃한 뒤 아래처럼 등록하세요. 두 곳 모두 개인 기록의 전체 동기화를 승인한 경우에만 사용하세요. 새 클라우드 환경에서는 시작 스크립트에 넣고, Mac에서 두 곳을 주기적으로 수집하려면 끝에 `--schedule 10m`을 추가하세요.
+
+```sh
+# lithent 폴더에서 실행
+npx -y @kimjinwoo/daytrace@0.1.3 bootstrap \
+  --store superlucky84/daytrace-store --store-account superlucky84 \
+  --root . --root ../state-ref --capture --maintenance --json
+```
+
+이후 `capture --root .`는 새로 읽은 세션의 작업 디렉터리와 도구가 기록한 파일 경로를 확인합니다. 두 저장소를 함께 사용했다면 브랜치, 최근 커밋과 문서 경로를 한 작업으로 연결합니다. `recall state-ref` 또는 `show <related.workstreams의 ID>`로 찾을 수 있습니다. 혼합 세션의 대화는 로컬에만 남고, 추가로 찾은 저장소의 다른 대화나 체크포인트는 함께 보내지 않습니다. 이미 전송된 기록은 소급 삭제하지 않습니다.
+
+클라우드에서 세션 로그가 없거나 경로가 셸 명령 문자열에만 있으면 에이전트가 종료 전에 다음처럼 관련 저장소를 직접 지정합니다. `--related-root`는 반복할 수 있습니다. `--no-agents`는 대화 로그를 읽지 않습니다.
+
+```sh
+npx -y @kimjinwoo/daytrace@0.1.3 capture --root . --related-root ../state-ref --no-agents --json
+```
+
+등록되지 않은 경로, 회사용 또는 제한된 저장소가 섞이면 자동 연결하지 않습니다. 시작 스크립트만으로는 이후 작업이 기록되지 않으므로 임시 환경이 사라지기 전에 수집이 필요합니다. 커밋 전 변경 내용은 별도로 백업되지 않습니다.
+
 ## Check the result
 
 ```sh

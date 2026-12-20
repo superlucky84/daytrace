@@ -258,3 +258,7 @@ DC-08에 따라 빌드된 dist와 bin을 npm에 배포한다. bootstrap과 skill
 ## v0.1.3 최초 수집
 
 `bootstrap --root DIR --capture`는 인증과 가져오기가 성공한 뒤 명시한 폴더에 capture를 적용한다. 기존 제한을 자동 완화하지 않는다. `--offline`과 함께 사용할 수 없다. macOS의 `--schedule 10m`은 해당 폴더와 수집 옵션으로 사용자 LaunchAgent 하나를 설치하거나 갱신한다. 재부팅 후 로그인할 때 자동 로드된다.
+
+## Phase 8.2 수집 범위
+
+capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 직접 연결된 경우만 추가한다. 추가 대상은 설정에 등록된 personal/full Git 루트여야 한다. 추가 범위를 대화, AI 요약, 체크포인트의 전송 범위로 사용하지 않는다. 혼합 대화와 분리된 작업 흐름에는 저장소 ID, Git 브랜치, 커밋 제목 및 문서 위치만 포함한다. 로그 없는 환경에서는 capture --root DIR --related-root OTHER로 같은 검사를 거친다.

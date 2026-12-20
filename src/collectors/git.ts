@@ -977,3 +977,23 @@ export function scanWorkspaces(options: ScanWorkspacesOptions): RepoScanResult[]
     }),
   );
 }
+
+// Use Git and docatlas directly. Existing workstream summaries can include
+// agent turns or checkpoints and must not be copied into a shared link.
+export function relatedGitContext(repo: RepoScanResult, now: number) {
+  const branch = runGit(repo.repo_path, ['symbolic-ref', '--short', 'HEAD']);
+  const sha = runGit(repo.repo_path, ['rev-parse','--verify','HEAD']);
+  const subject = runGit(repo.repo_path, ['log', '-1', '--format=%s']);
+  const branches: BranchRecord[] = branch ? [{
+    repo_id: repo.repo_id,
+    name: branch,
+    state: 'active',
+    last_head_sha: sha ?? undefined,
+    last_seen_at: now,
+  }] : [];
+  return {
+    branches,
+    docs: toDocLinks(repo.repo_id,scanDocatlasDocs(repo.repo_path)),
+    summary: redactText([repo.repo_id, branch, sha?.slice(0,8),subject?.slice(0,240)].filter(Boolean).join(' ')),
+  };
+}

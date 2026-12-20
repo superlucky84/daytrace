@@ -1,3 +1,4 @@
+import type { RelatedScope } from '../collectors/related.js';
 import { effectivePolicies, stricter } from '../core/policy.js';
 import { ArchiveOutbox } from './outbox.js';
 import fs from 'node:fs';
@@ -64,9 +65,12 @@ function plan(
   roots: WorkspaceRootConfig[],
   scope?: ReadonlySet<string>,
   skipAgents = false,
+  related?: RelatedScope,
 ) {
   if (!/^[\w-][\w.-]*$/.test(machine)) throw new Error('Invalid machine ID');
   const policies = effectivePolicies(store, machine, roots);
+  const canLink = (id: string) =>
+    policies.get(id) === 'full' && store.getRepoPolicy(id)?.profile === 'personal';
   const events = store.getEvents().filter((e) => e.machine_id === machine);
   const restrictions = new Map<string, SyncPolicy>(
     store.db
@@ -84,7 +88,12 @@ function plan(
   const months = new Map<string, DaytraceEvent[]>();
   const archives = new Map<string, SessionRef>();
   for (const e of events) {
-    if (scope && !scope.has(e.repo_id)) continue;
+    if (scope && !scope.has(e.repo_id)) {
+      if (!related?.repos.has(e.repo_id) || !canLink(e.repo_id) || e.refs.session_id || e.refs.transcript_ref)
+        continue;
+      if (!['git_commit', 'branch_seen', 'branch_merged', 'branch_deleted', 'doc_touched'].includes(e.kind))
+        continue;
+    }
     if (skipAgents && e.kind === 'agent_session') continue;
     const policy = stricter(
       restrictions.get(key(e.refs)),
@@ -120,6 +129,7 @@ function plan(
 
   const workstreams = store.listWorkstreams(-1).flatMap((w) => {
     const repos = [...w.repos, ...w.docs.map((d) => d.repo_id), ...w.branches.map((b) => b.repo_id)];
+    if (w.workstream_id.startsWith('ws-related-') && (w.sessions.length || !repos.every(canLink))) return [];
     if (skipAgents && w.sessions.length) {
       // Build a card only from independent evidence. The original summary and
       // title may both have been generated from private conversation turns.
@@ -138,7 +148,10 @@ function plan(
         branches: [],
       };
     }
-    if (scope && (!repos.length || repos.some((id) => !scope.has(id)))) return [];
+    if (scope && (!repos.length || repos.some((id) => !scope.has(id)))) {
+      if (!related?.links.has(w.workstream_id) || !repos.every(id => scope.has(id) || related.repos.has(id)))
+        return [];
+    }
     let policy: SyncPolicy = 'full';
     for (const repo of repos) policy = stricter(policy, policies.get(repo));
     for (const s of w.sessions) policy = stricter(policy, restrictions.get(key(s)));
@@ -176,8 +189,9 @@ export function sync(
   roots: WorkspaceRootConfig[] = [],
   scope?: ReadonlySet<string>,
   skipAgents = false,
+  related?: RelatedScope,
 ) {
-  const { months, archives, workstreams } = plan(store, machine, roots, scope, skipAgents);
+  const { months, archives, workstreams } = plan(store, machine, roots, scope, skipAgents, related);
   const catalog = 'workstreams.json';
   const pending = new Map<string, OutboxItem['kind']>();
   for (const file of months.keys()) pending.set(file, 'event');

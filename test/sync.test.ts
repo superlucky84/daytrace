@@ -429,3 +429,138 @@ it('retries failed maintenance independently and compacts once per UTC month', (
   );
   assert.equal(run(end + 1001), undefined);
 });
+
+import { execFileSync } from 'node:child_process';
+import { scanWorkspaces } from '../src/collectors/git.js';
+import { relatedCapture } from '../src/collectors/related.js';
+
+function linkedFixture(t: TestContext) {
+  const fixtureData = fixture(t);
+  const { cache, store } = fixtureData;
+  const roots = ['lithent', 'state-ref', 'other'].map((name) => {
+    const cwd = path.join(cache, name);
+    fs.mkdirSync(path.join(cwd, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(cwd, 'docs/DESIGN.md'), 'design');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd });
+    git('init', '-q', '-b', 'main');
+    git('remote', 'add', 'origin', 'https://github.com/demo/' + name + '.git');
+    git('add', 'docs');
+    git('-c', 'user.name=Tester', '-c', 'user.email=test@example.org', 'commit', '-qm', 'update ' + name);
+    return { path: cwd, profile: 'personal' as const };
+  });
+  const base = { store, machineId: 'cloud', env: 'cloud' as const };
+  const selected = scanWorkspaces({ ...base, workspaces: roots.slice(0, 1) });
+  const allowedRepos = new Set(selected.map((r) => r.repo_id));
+  const related = relatedCapture(store, 'cloud', 'cloud', selected, roots);
+  const scan = () =>
+    scanAgentLogs({
+      ...base,
+      allowedRepos,
+      linkRepositories: related.link,
+      transcriptCacheDir: cache,
+      claudeRoot: cache,
+      codexHome: cache,
+      antigravityRoots: [cache],
+      wmuxDbPath: cache + '/none',
+    });
+  return { ...fixtureData, roots, selected, allowedRepos, related, scan };
+}
+
+it('links Git evidence for three providers without widening session or checkpoint uploads', async (t) => {
+  const { cache, store, add, roots, selected, allowedRepos, related, scan } = linkedFixture(t);
+  const a = roots[0]!.path,
+    b = roots[1]!.path,
+    c = roots[2]!.path;
+  const append = (file: string, ...rows: object[]) => {
+    const dest = path.join(cache, file);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    for (const row of rows)
+      fs.appendFileSync(dest, JSON.stringify({ timestamp: now.toISOString(), ...row }) + '\n');
+  };
+  const claude = (cwd: string) => ({
+    sessionId: 'mixed',
+    cwd,
+    type: 'user',
+    message: { content: 'secret-text' },
+  });
+  append('projects/x.jsonl', claude(a));
+  await scan();
+  assert.equal(related.scope.links.size, 0);
+  append('projects/x.jsonl', claude(b));
+  append(
+    'sessions/rollout-cross.jsonl',
+    { type: 'session_meta', payload: { id: 'cross', cwd: a } },
+    {
+      type: 'response_item',
+      payload: {
+        type: 'function_call',
+        name: 'exec_command',
+        arguments: JSON.stringify({ workdir: b, cmd: 'secret-text' }),
+      },
+    },
+  );
+  append('brain/peer/.system_generated/logs/transcript.jsonl', {
+    type: 'PLANNER_RESPONSE',
+    tool_calls: [{ args: { Cwd: a } }, { args: { AbsolutePath: b + '/docs/DESIGN.md' } }],
+  });
+  append('projects/unrelated.jsonl', ...[b, c].map((cwd) => ({ ...claude(cwd), sessionId: 'elsewhere' })));
+  await scan();
+  assert.equal(selected.length, 2);
+  assert.equal(related.scope.links.size, 3);
+  assert.ok(store.blockedSession('codex', 'cross'));
+  const id = selected[1]!.repo_id;
+  add(id, 'full');
+  store.upsertEvents([
+    withEventId({
+      machine_id: 'cloud',
+      env: 'cloud',
+      repo_id: id,
+      kind: 'checkpoint',
+      summary: 'private-note',
+      ts: now.toISOString(),
+      refs: {},
+    }),
+  ]);
+  const { remote, files } = fake();
+  sync(store, 'cloud', cache, repo, remote, now, roots, allowedRepos, false, related.scope);
+  const exported = [...files].join('');
+  assert.doesNotMatch(exported, /secret-text|private-note|other|transcripts\/|agent_session|sensitive-/);
+  const catalog = files.get('workstreams.json')!.toString();
+  for (const key of related.scope.links) {
+    assert.ok(catalog.includes(key));
+    const card = store.getWorkstream(key)!;
+    assert.equal(card.docs.length, 2);
+    assert.equal(card.branches.length, 2);
+    assert.deepEqual(card.sessions, []);
+    assert.match(card.summary, /update state-ref/);
+    assert.ok(JSON.stringify(store.search('lithent')).includes(key));
+  }
+  assert.match([...files].filter(([name]) => name.startsWith('events/')).join(''), /state-ref/);
+});
+
+it('limits explicit and automatic links to registered personal repositories', (t) => {
+  const { store, roots, selected, related, cache, allowedRepos } = linkedFixture(t);
+  const a = roots[0]!,
+    b = roots[1]!;
+  const sources = new Set([a.path, b.path]);
+  for (const restrictions of [
+    [a],
+    [a, { ...b, profile: 'work' as const, policy: 'full' as const }],
+    [a, { ...b, policy: 'summary-only' as const }],
+    [a, { ...b, policy: 'local-only' as const }],
+  ]) {
+    const denied = relatedCapture(store, 'cloud', 'cloud', selected, restrictions);
+    assert.equal(denied.link(sources, 's', 1), undefined);
+    assert.throws(() => denied.explicit([b.path]), /registered/);
+  }
+  fs.symlinkSync(roots[2]!.path, b.path + '/alias');
+  assert.equal(related.link(new Set([a.path, b.path + '/alias/file']), 's', 1), undefined);
+  assert.equal(related.link(new Set([...sources, cache + '/unknown']), 's', 1), undefined);
+  assert.equal(selected.length, 1);
+  related.explicit([b.path]);
+  related.explicit([b.path]);
+  assert.equal(related.scope.links.size, 1);
+  const { remote, files } = fake();
+  sync(store, 'cloud', cache, repo, remote, now, roots, allowedRepos, true, related.scope);
+  assert.match(files.get('workstreams.json')!.toString(), /ws-related-/);
+});

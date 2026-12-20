@@ -47,6 +47,7 @@ export interface ScanAgentLogsOptions {
   model?: Model;
   queueSummaries?: boolean;
   allowedRepos?: Set<string>;
+  linkRepositories?: (sources: ReadonlySet<string>, session: string, time: number) => {anchor: string} | undefined;
   nowMs?: number;
 }
 
@@ -221,7 +222,7 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     if (prevCursor?.meta_json.reset_pending) parsed.wasReset = true;
     delete parsed.nextCursor.meta_json.reset_pending;
     const delta = parsed.delta;
-    const repoId = resolveSessionRepoId(delta.cwd, delta.touched_files, machinePaths);
+
     const contexts = parsed.nextCursor.meta_json.contexts as string[];
     const sources = new Set(contexts);
     for (const file of delta.touched_files) {
@@ -231,8 +232,13 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     // Never assign every turn to the final cwd. Retain a local-only boundary
     // across chunks, cache replays, different log files and interrupted writes.
     const sid = JSON.stringify([delta.provider, delta.session_id]);
+    // Keep file-only crossings visible to subsequent incremental captures.
+    parsed.nextCursor.meta_json.contexts = [...sources];
+    const link = options.linkRepositories?.(sources, sid, Date.parse(delta.updated_at) || nowMs);
+    const repoId = link?.anchor ?? resolveSessionRepoId(delta.cwd, delta.touched_files, machinePaths);
     const oldRepo = store.db.prepare('SELECT value FROM meta WHERE key=?').get('origin:' + sid)?.value;
     const ambiguous =
+      !!link ||
       !sources.size ||
       (oldRepo !== undefined && oldRepo !== repoId) ||
       [...sources].some(

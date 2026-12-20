@@ -27,6 +27,7 @@ export function cluster(
   if (repo === 'unmapped:local') return;
   const active = store
     .filteredWorkstreams(time - 7 * DAY, true)
+    .filter((w) => !w.workstream_id.startsWith('ws-related-'))
     .filter((w) => w.status === 'active' && Math.abs(time - w.last_activity_at) <= 7 * DAY);
   const same = active.filter((w) => w.repos.includes(repo));
   if (branch) {

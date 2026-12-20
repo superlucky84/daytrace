@@ -324,3 +324,16 @@ Files:
 - `src/cli.ts`, `src/skills/guide.ts`, `src/skills/schedule.ts`, `package.json`, `package-lock.json` (modified)
 - `test/bootstrap.test.ts`, `test/phase5.test.ts`, `test/phase7.test.ts` (modified)
 - `README.md`, `docs/IMPLEMENT.md`, `docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/MANUAL_TEST_CHECKLIST.md` (modified)
+
+## Phase 8.2
+
+- 로컬·클라우드의 교차 저장소 경로 탐지, 안전한 Git 수집 범위 확장, 작업 흐름 연결, 권한 경계와 회귀 검증.
+- 세 에이전트의 세션 경로를 사용한다. 기존 수집 대상과 직접 연결된 등록 개인 저장소에서만 Git 이벤트를 추가한다. 혼합 대화와 분리된 작업 흐름을 저장하고 자동 AI 분류에서 제외한다.
+- 로그가 없는 환경에서는 capture --root . --related-root ../state-ref --no-agents로 연결할 수 있다. 기존 설치에서는 배포 후 bootstrap을 다시 실행해 스킬을 갱신한다.
+- Node 24에서 npm run check 67개 통과. 세 제공자의 모의 로그, 권한 제한, 추가 저장소의 대화와 체크포인트 제외, 모의 원격 저장소에서 VM 삭제 후 다른 기기로 복구 및 검색을 검증했다. 실제 환경은 수동 확인 대상이다.
+
+Files:
+- `src/collectors/related.ts` (new)
+- `src/collectors/agents/index.ts`, `src/collectors/git.ts`, `src/cli.ts`, `src/ai/pipeline.ts`, `src/sync/engine.ts` (modified)
+- `src/skills/guide.ts`, `src/skills/install.ts`, `test/phase7.test.ts`, `test/sync.test.ts` (modified)
+- `README.md`, `docs/IMPLEMENT.md`, `docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/MANUAL_TEST_CHECKLIST.md` (modified)

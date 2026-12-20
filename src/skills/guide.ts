@@ -28,7 +28,7 @@ export function agentGuide(version: string) {
     {
       title: 'Finish before the VM closes',
       guidance:
-        'Choose ONE capture command. Use the first for approved metadata without sessions. Use the second only with session export and maintenance approval. Agent logs can span projects. Capture already syncs. A skill cannot guarantee a shutdown hook.',
+        'Choose ONE capture command. Use the first for approved metadata without sessions. Use the second only with session export and maintenance approval. Register each approved personal/full checkout with repeated --root on bootstrap. Capture links repositories from structured session paths. When logs or paths are missing, add --related-root DIR for each registered personal/full peer actually used with the starting repository on capture --root . (also works with --no-agents). Never guess paths or bypass restrictions. Capture already syncs. A skill cannot guarantee a shutdown hook.',
       commands: [
         cli + ' capture --root . --no-agents --json',
         cli + ' capture --root . --maintenance --json',

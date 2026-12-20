@@ -17,6 +17,7 @@ import path from 'node:path';
 import { readPackageVersion } from './core/version.js';
 export { readPackageVersion };
 import { scanAgentLogs, type AgentLogsScanResult } from './collectors/agents/index.js';
+import { relatedCapture, type RelatedScope } from './collectors/related.js';
 import { scanWorkspaces } from './collectors/git.js';
 import {
   detectEnvKind,
@@ -76,7 +77,7 @@ export function formatHelp(version: string): string {
     '  sync                Sync local events & catalog with <user>/daytrace-store',
     '  show <id> --transcript  Read a session or the latest session in a workstream',
     '',
-    '  capture [--root <dir>] [--no-agents] [--maintenance]   Sync and optionally run due maintenance',
+    '  capture [--root <dir>] [--related-root <dir>] [--no-agents] [--maintenance]   Sync and optionally run due maintenance',
     '  recent [--days N] [--repo ID] [--pull]',
     '  recall "<query>" [--ai-query]    Find repo, branch state, docs, and context from vague query',
     '  show <id>           Inspect workstream timeline',
@@ -165,6 +166,10 @@ async function handleScanCommand(
   if (policyRes.error) return emitError(io, jsonMode, 'invalid_argument', policyRes.error);
 
   const roots = rootsRes.values;
+  const extra = parseFlagValues(argv, '--related-root');
+  if (extra.error) return emitError(io, jsonMode, 'invalid_argument', extra.error);
+  if (extra.values.length && (!capture || roots.length !== 1))
+    return emitError(io, jsonMode, 'invalid_argument', '--related-root requires capture with one --root');
   const profileRaw = profileRes.values[0];
   const policyRaw = policyRes.values[0];
   const enableGhPr = argv.includes('--gh-pr');
@@ -255,8 +260,11 @@ async function handleScanCommand(
       enableGhPrLookup: enableGhPr,
     });
 
-    store.applyPolicies(machineId, [...workspaces, ...(cfg.workspaces ?? [])]);
+    const policies = [...workspaces, ...(cfg.workspaces ?? [])];
+    store.applyPolicies(machineId, policies);
     const scope = capture ? new Set(repos.map((r) => r.repo_id)) : undefined;
+    const related = capture ? relatedCapture(store, machineId, env, repos, policies) : undefined;
+    if (extra.values.length) related?.explicit(extra.values);
     const agents: AgentLogsScanResult | null = skipAgents
       ? null
       : await scanAgentLogs({
@@ -264,11 +272,13 @@ async function handleScanCommand(
           model,
           queueSummaries: !!cfg.ai_provider,
           allowedRepos: scope,
+          linkRepositories: related?.link,
           transcriptCacheDir: paths.transcriptCacheDir,
           machineId,
           env,
         });
 
+    if (related?.scope.repos.size) store.applyPolicies(machineId, policies);
     const ai = summarize(
       store,
       paths.transcriptCacheDir,
@@ -283,9 +293,10 @@ async function handleScanCommand(
           store,
           machineId,
           paths.transcriptCacheDir,
-          [...workspaces, ...(cfg.workspaces ?? [])],
+          policies,
           scope,
           skipAgents,
+          related?.scope,
         )
       : undefined;
     const maintenance =
@@ -313,6 +324,9 @@ async function handleScanCommand(
           sync: result,
           machine_id: machineId,
           env,
+          related: related?.scope.links.size
+            ? { repositories: [...related.scope.repos], workstreams: [...related.scope.links] }
+            : undefined,
           repos_scanned: repos.length,
           repos,
           agents,
@@ -325,6 +339,7 @@ async function handleScanCommand(
         io.stdout(
           `Synced ${result.repo} · ${result.writes} writes · ${result.pulled} new events · ${ai.summarized} summaries\n`,
         );
+      for (const id of related?.scope.links ?? []) io.stdout('Linked Git workstream ' + id + '\n');
       io.stdout(`Scanned ${repos.length} git repo(s) [machine=${machineId}, env=${env}]:\n`);
       for (const r of repos) {
         io.stdout(
@@ -365,9 +380,10 @@ function handleRemoteSync(
   roots: WorkspaceRootConfig[],
   scope?: Set<string>,
   skipAgents = false,
+  related?: RelatedScope,
 ) {
   const { expected, remote } = destination(cfg);
-  return sync(store, machine, cache, expected, remote, new Date(), roots, scope, skipAgents);
+  return sync(store, machine, cache, expected, remote, new Date(), roots, scope, skipAgents, related);
 }
 
 async function handleRemote(command: string, args: readonly string[], json: boolean, io: CliIo) {
