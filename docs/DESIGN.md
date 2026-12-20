@@ -1,6 +1,6 @@
 # daytrace — 설계 문서
 
-- 상태: v0.1 설계 확정 (`DC-01`~`DC-14` 완료), Phase 0~8.2 구현됨, Phase 9(v0.1.4) 설계 확정
+- 상태: v0.1 설계 확정 (`DC-01`~`DC-14` 완료), Phase 0~9 구현됨(Phase 9는 v0.1.4 배포 전)
 - 갱신일: 2026-12-20
 - 기준 요구사항: [요구사항 문서](REQUIREMENTS.md)
 - 연결 문서: [구현 계획](IMPLEMENT.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
@@ -56,7 +56,7 @@
 4. **`Workstream` (1급 작업 맥락 단위)**
    - 브랜치 수명에 종속되지 않는 작업 단위.
    - 필드: `workstream_id`, `title`, `status` (`active` | `merged` | `paused` | `archived`), `summary`, `open_items[]`, `tags[]`, `repos[]`, `branches[]` (`name`, `state`: `active` | `merged_deleted` | `deleted_unmerged`, `merged_pr`, `merged_sha`, `last_seen_at`), `docs[]` (`repo_id`, `rel_path`, `kind`: `shared` | `private`), `sessions[]` (`provider`, `session_id`, `transcript_ref`), `last_activity_at`.
-   - **동일 `workstream_id` 동시 갱신 병합 규칙 (필드별 합집합)**: 단순 LWW 덮어쓰기를 금지하고, `repos`·`tags`·`open_items`는 합집합, `branches`는 `(repo_id, name)` 키로 최신 상태 우선 병합, `docs`는 `(repo_id, rel_path)` 키로 합집합, `sessions`는 `(provider, session_id)` 키로 합집합, `title`은 `last_activity_at`이 최신인 쪽을 채택한다. Phase 9부터 `summary`는 `(summary_rank, summary_at)`이 큰 쪽, `status`·`state_note`는 `status_at`이 최신인 쪽을 채택한다(값이 없으면 `last_activity_at`). `commits`는 SHA, `files`·`prompts`는 값 기준 합집합 후 최신순 상한을 적용한다.
+   - **동일 `workstream_id` 동시 갱신 병합 규칙 (필드별 합집합)**: 단순 LWW 덮어쓰기를 금지하고, `repos`·`tags`·`open_items`는 합집합, `branches`는 `(repo_id, name)` 키로 최신 상태 우선 병합, `docs`는 `(repo_id, rel_path)` 키로 합집합, `sessions`는 `(provider, session_id)` 키로 합집합, `title`은 `last_activity_at`이 최신인 쪽을 채택한다. Phase 9부터 `summary`는 `(summary_rank, summary_at)`이 큰 쪽, `status`는 `status_at`, `state_note`는 `state_at`이 최신인 쪽을 채택한다(값이 없으면 `last_activity_at`). `commits`는 SHA, `files`·`prompts`는 값 기준 합집합 후 최신순 상한을 적용한다.
 
 ### 2.2 3단 보관 구조 (성능 · 클라우드 보존 · 보안 균형)
 
@@ -153,8 +153,8 @@
 | 명령 | 용도 |
 | --- | --- |
 | `daytrace setup` | (Phase 9) 로컬 한 번 설정: 루트 등록, 스킬·훅 설치, 원격 연결, 첫 수집, macOS 반복 수집 |
-| `daytrace cloud-init` | (Phase 9) 클라우드 환경 시작 스크립트용: 체크아웃 상위 폴더 자동 등록, 스킬·훅 설치, 최선 노력 첫 수집 |
-| `daytrace hook stop\|session-end` | (Phase 9) Claude Code 훅 진입점: 즉시 종료하고 백그라운드 `capture`를 요청 |
+| `daytrace cloud-init` | (Phase 9) 클라우드 환경 시작 스크립트용: 체크아웃 상위 폴더 자동 등록, 스킬·훅 설치, 최선 노력 맥락 가져오기(수집은 세션의 훅이 담당) |
+| `daytrace hook stop\|session-end\|run\|install` | (Phase 9) Claude Code 훅 진입점(즉시 종료하고 백그라운드 `capture` 요청), `run`은 백그라운드 작업자, `install`은 훅만 다시 설치 |
 | `daytrace init` | 워크스페이스 루트·프로필 등록 및 `<user>/daytrace-store` 점검/생성(사용자 동의 후) |
 | `daytrace doctor` | `gh` 로그인 계정, 저장소 접근 권한, 3대장 로그 경로, Outbox 대기 건수 진단 |
 | `daytrace scan` | Git·`docatlas`·3대장 로그 증분 스캔 및 로컬 인덱스 갱신 |
@@ -179,6 +179,8 @@
 bin/daytrace.js           # 실행 진입점 (dist/cli.js 호출, 종료 코드 처리)
 src/
   ├─ cli.ts               # 인자 파싱, 서브커맨드 라우터, --json stdout 계약
+  ├─ capture.ts           # scan/capture 실행, 등록 루트 범위, last-capture.json 기록 (Phase 9)
+  ├─ setup.ts             # setup(로컬 한 번 설정), cloud-init(시작 스크립트) (Phase 9)
   ├─ retention.ts         # stats, gc, archive, compact, 자동 유지 관리
   ├─ core/                # types.ts, event-id.ts, redaction.ts, merge.ts, jsonl.ts, paths.ts
   ├─ store/               # db.ts (node:sqlite FTS5 trigram), search.ts (한글 스트리핑·점수화)
@@ -273,35 +275,45 @@ capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 �
 ## Phase 9 한 번 설정 자동 수집과 수집 품질 (v0.1.4)
 
 ### 9.1 설정 진입점
-- `setup --store OWNER/REPO [--store-account LOGIN] [--personal DIR]... [--work DIR]... [--every 10m] [--no-schedule] [--no-hooks] [--no-agents] [--offline]`
+- `setup --store OWNER/REPO [--store-account LOGIN] [--personal DIR]... [--work DIR]... [--every 10m] [--no-schedule] [--no-hooks] [--no-agents|--agents] [--offline] [--ai-provider NAME] [--create-private]`
   - 실행 위치와 무관하다. DIR은 절대경로로 바꿔 등록한다(`--personal`→`personal`/`full`, `--work`→`work`/`summary-only`). 기존 루트는 유지하고 추가만 한다. 첫 실행에 루트가 하나도 없으면 거부한다.
-  - 순서: 설정 저장 → 스킬 설치 → (오프라인이 아니면) 원격 연결·가져오기 → 등록된 모든 루트 첫 수집 → Claude Code 훅 설치 → macOS LaunchAgent 설치. 원격 실패 시 설정·스킬·훅·예약은 남기고 오류를 보고한다(종료 코드 1, Outbox 보류).
+  - 순서: 설정 저장 → 스킬 설치 → Claude Code 훅 설치 → (오프라인이 아니면) 원격 연결·가져오기 → 등록된 모든 루트 첫 수집 → macOS LaunchAgent 설치. 원격 실패·오프라인이면 첫 수집 대신 로컬 `scan`으로 색인만 만들고(다음 수집이 업로드), 원격 실패는 `remote_unavailable`·종료 코드 1로 보고한다. 설정·스킬·훅·예약은 남는다.
+  - `--no-agents`는 `config.no_agents = true`로 남아 이후 무인 수집(훅·LaunchAgent)도 세션을 제외한다. 해제는 `--agents`로만 한다(루트 추가 재실행이 세션 업로드를 켜지 않게).
+  - 같은 `DAYTRACE_HOME`이 다른 저장소에 묶여 있으면 `store_mismatch`로 거부한다. macOS가 아니면 예약 대신 `{installed:false, reason}`을 반환한다.
   - LaunchAgent는 `capture --scheduled --maintenance`만 실행하고 `--root`를 넣지 않는다. 실행 시점에 `config.json`의 루트를 읽으므로 루트 추가가 예약을 덮어쓰지 않는다. `RunAtLoad`로 로그인 직후 1회 실행하고 `StandardOutPath`/`StandardErrorPath`를 `$DAYTRACE_HOME/logs/launchd.log`로 둔다. 기존 `schedule install`은 같은 형식으로 동작한다.
 - `cloud-init --store OWNER/REPO [--store-account LOGIN] [--root DIR] [--no-hooks]`
   - 루트 결정: `--root` → 현재 폴더가 Git 저장소 안이면 그 최상위의 상위 폴더 → 현재 폴더. 시작 스크립트는 체크아웃을 담은 폴더에서 실행되므로 보통 세 번째 경우다. 루트는 `personal`/`full`로 등록한다(이미 등록된 루트의 제한 정책은 완화하지 않는다).
   - `config.env = 'cloud'`를 기록해 시작 스크립트 단계의 환경변수와 무관하게 클라우드 머신 ID·정책을 유지한다.
-  - 스킬과 훅을 설치하고 원격 연결·가져오기·`--no-agents` 첫 수집을 최선 노력으로 시도한다. 원격 실패는 `warnings`로 보고하고 종료 코드 0을 반환한다(시작 스크립트 실패가 세션 시작을 막지 않게). 인자 오류는 종료 코드 1이다.
+  - 스킬과 훅을 설치하고 원격 연결·맥락 가져오기를 최선 노력으로 시도한다. 첫 수집은 하지 않는다. 시작 스크립트 결과는 환경 스냅샷으로 재사용될 수 있으므로 `cloud-init`은 머신 ID를 만들지 않고, 각 세션의 첫 수집(훅)이 자기 `cloud-YYYYMMDD-xxxx` ID를 만든다. 원격 실패는 `warnings`로 보고하고 종료 코드 0을 반환한다(시작 스크립트 실패가 세션 시작을 막지 않게). 인자 오류는 종료 코드 1이다. 파일 시스템 루트(`/`)는 감시 루트로 받지 않는다.
   - 실패 안내에는 비공개 저장소를 환경 설정의 저장소 목록에 추가하라는 힌트를 포함한다.
 - 환경 판정: `DAYTRACE_ENV` → `CODESPACES`·`CLOUD_SHELL`·`ANTIGRAVITY_REMOTE`·`CONTAINER_ID`·`CLAUDE_CODE_REMOTE` → `config.env` 순.
 
 ### 9.2 Claude Code 훅과 백그라운드 수집
 - 설치 위치: `$CLAUDE_CONFIG_DIR/settings.json` 또는 `~/.claude/settings.json`. 기존 JSON에 `hooks.Stop`, `hooks.SessionEnd` 항목을 병합한다. 명령 문자열에 `daytrace-hook` 표식이 있는 항목만 교체하므로 반복 실행해도 하나만 남는다. 파일이 올바른 JSON이 아니면 수정하지 않고 경고한다. 임시 파일 후 rename으로 쓴다.
-- 훅 명령: `"<node>" "<안정 CLI>" hook stop|session-end # daytrace-hook`. 안정 CLI는 npx 캐시 대신 `$DAYTRACE_HOME/runtime/<version>/`에 복사한 패키지다(LaunchAgent와 공유).
-- `hook`은 stdin을 읽어 버리고 `dirty` 표식을 남긴 뒤, 살아 있는 수집 잠금이 없으면 분리된 작업자(`capture --hook`)를 띄우고 즉시 0으로 끝난다. 출력은 없다.
-- 작업자: `$DAYTRACE_HOME/capture.lock`을 `O_EXCL`로 잡는다(pid·시각 기록, 죽은 pid 또는 30분 경과는 회수). `dirty`가 있는 동안 반복하되, 직전 시작 후 최소 간격(기본 60초, `DAYTRACE_HOOK_INTERVAL`초)이 지나기를 기다린 뒤 `dirty`를 지우고 등록된 모든 루트에 `capture --maintenance`를 실행한다. `session-end`는 대기 없이 실행한다. 최대 5회 반복 후 종료한다. 출력은 `$DAYTRACE_HOME/logs/capture.log`(1MB 초과 시 `.1`로 교체)에 남긴다.
-- 모든 `capture`는 `meta.last_capture`에 `{at, ok, trigger, error?, outbox}`를 기록한다. `doctor`는 이 값과 등록 루트, 훅·LaunchAgent 설치 여부, 환경, 머신 ID를 보여 준다.
+- 훅 명령: `DAYTRACE_HOME='<home>' '<node>' '<안정 CLI>' hook stop|session-end # daytrace-hook`. 안정 CLI는 npx 캐시(`_npx`) 안에서 실행될 때 `$DAYTRACE_HOME/runtime/<version>/`에 복사한 패키지다(LaunchAgent와 공유). 그 외 설치(전역·로컬 개발)는 실행 중인 CLI 경로를 그대로 쓴다.
+- `hook stop|session-end`는 데이터베이스 코드를 읽지 않는 가벼운 진입점이다. stdin은 읽지 않는다. `capture.dirty`에 표식을 남기고, 살아 있는 수집 잠금이 없으면 분리된 작업자(`hook run` → `capture --hook --maintenance`)를 띄우고 즉시 0으로 끝난다. 출력은 없고 실패도 로그에만 남긴다.
+- 작업자: `$DAYTRACE_HOME/capture.lock`을 `O_EXCL`로 잡는다(pid·시각 기록, 죽은 pid 또는 30분 경과는 회수). `dirty`가 있는 동안 반복하되, 직전 시작(`capture.last`) 후 최소 간격(기본 60초, `DAYTRACE_HOOK_INTERVAL`초)이 지나기를 기다린 뒤 `dirty`를 지우고 등록된 모든 루트에 `capture --hook --maintenance`를 실행한다. `session-end`는 대기 없이 실행한다. 최대 5회 반복 후 종료한다(잠금 해제 직후 새 표식이 있으면 다시 잡는다). 출력은 `$DAYTRACE_HOME/logs/capture.log`(1MB 초과 시 `.1`로 교체)에 남긴다. LaunchAgent 로그 `logs/launchd.log`도 예약 실행 시작 때 같은 기준으로 교체한다.
+- 무인 수집(`--hook`, `--scheduled`)은 등록 루트가 없으면 실패하고, AI 요약을 강제하지 않는다.
+- 모든 `capture`(동기화 단계)는 `$DAYTRACE_HOME/last-capture.json`에 `{at, ok, trigger(manual|scheduled|hook|setup), error?, outbox, repos, sessions}`를 기록한다. `doctor`는 이 값과 환경, 머신 ID, 등록 루트, `no_agents`, 훅 설치 이벤트, LaunchAgent 설치 여부(macOS 외 `{supported:false}`)를 보여 주고, 클라우드에서 원격 연결이 실패하면 저장소를 환경의 저장소 목록에 추가하라는 `hint`를 붙인다.
 
 ### 9.3 수집 범위와 스킬 명령
-- `capture`에 `--root`가 없으면 등록된 모든 루트가 범위다(등록 루트가 없으면 현재 폴더). 스킬은 `capture --maintenance --json`, `capture --no-agents --json`, `scan --no-agents --json`을 사용한다. `--root .`는 명시 범위가 필요할 때만 쓴다.
+- `capture`·`scan`에 `--root`가 없으면 등록된 모든 루트가 범위다(등록 루트가 없으면 현재 폴더). 스킬은 `capture --maintenance --json`, `capture --no-agents --json`, `scan --no-agents --json`을 사용하고, 설정이 없으면 로컬은 `setup`, 클라우드는 `cloud-init`을 안내한다. `--root .`는 `--related-root`처럼 명시 범위가 필요할 때만 쓴다.
 - `scan`·`capture`·`setup`·`cloud-init`·`init`·`bootstrap`은 허용 옵션 목록 밖의 인자를 `invalid_argument`로 거부한다.
 
 ### 9.4 요약 필드 분리와 검색 문맥
-- Workstream 선택 필드: `summary_rank`(0 Git 기계 문구, 1 에이전트 응답·요청, 2 AI 요약·체크포인트), `summary_at`, `state_note`, `status_at`, `commits[]`(`sha`, `subject`, `at`, 최신 30개), `files[]`(최신 60개), `prompts[]`(최신 10개).
-- Git 수집기는 `state_note`·`status`·`status_at`과 순위 0 `summary`를 쓴다. 순위가 높은 요약은 순위 0 문구로 바뀌지 않는다. 체크포인트와 AI 요약은 순위 2, 에이전트 세션 응답은 순위 1이다.
-- Claude Code 로그의 `ai-title`을 세션 작업 흐름 제목에 사용한다.
+- Workstream 선택 필드: `summary_rank`(0 Git 기계 문구, 1 에이전트 응답·요청, 2 AI 요약·체크포인트), `summary_at`, `state_note`, `state_at`, `status_at`, `commits[]`(`sha`, `subject`, `at`, 최신 20개), `files[]`(`path`, `at`, 최신 40개), `prompts[]`(`text`, `at`, 최신 5개).
+- Git 수집기는 `state_note`·`state_at`·`status`·`status_at`과 순위 0 `summary`를 쓴다. 체크포인트는 `status_at`을 갱신해도 `state_at`은 바꾸지 않으므로 이후 Git 상태 문구가 계속 반영된다. 순위가 높은 요약은 순위 0 문구로 바뀌지 않는다. 체크포인트와 AI 요약은 순위 2, 에이전트 세션 응답은 순위 1이다.
+- Claude Code 로그의 `ai-title`(또는 `summary`) 레코드를 세션 작업 흐름 제목에 사용하고 커서 메타에 보관한다. 세션 작업 흐름에는 저장소 기준 상대 경로의 변경 파일과 첫 요청 문장을 담는다.
 - 동기화: `summary-only`는 `files`·`prompts`를 제거하고 `commits`는 커밋 제목만 유지한다. `local-only`는 기존처럼 전송하지 않는다.
 - SQLite: `workstreams.context_text` 열과 FTS `context_text` 열을 추가한다. `meta.fts_schema = 2`가 없으면 FTS 테이블을 다시 만들고 전체를 재색인한다.
 
 ### 9.5 브랜치 추적 안정화
 - 브랜치 레코드 `last_seen_at`은 스캔 시각이 아니라 `max(head 커밋 시각, 최초 관찰 시각)`이다. 기본 브랜치 작업 흐름도 스캔 시각 대신 Git·문서 시각을 쓴다. 변화가 없는 스캔은 카탈로그를 바꾸지 않는다.
 - 삭제 판정은 로컬 기본 브랜치와 `origin/<default>`를 함께 사용한다.
+
+### 9.6 알려진 제약
+- 훅은 Claude Code만 지원한다. Codex·Antigravity는 스킬 지시(`capture`)와 macOS LaunchAgent가 수집한다.
+- 로컬 반복 수집은 macOS LaunchAgent만 지원한다. Linux·Windows 로컬은 Claude Code 훅과 수동 `capture`에 의존한다.
+- 클라우드 훅은 Claude Code가 세션 시작 때 사용자 설정(`~/.claude/settings.json`)을 읽는다는 전제에 기대므로 `doctor`의 `hooks`·`last_capture`로 확인한다. 세션이 끝나기 직전의 마지막 응답은 최소 간격 때문에 최대 60초 늦게 수집될 수 있다(세션 종료 훅은 즉시 실행).
+- 에이전트가 직접 실행한 `capture`와 훅 작업자가 겹칠 수 있다. SQLite `busy_timeout`과 원격 SHA 잠금이 충돌을 처리한다.
+- 이전 버전에서 `blocked:`로 표시된 혼합 세션은 표시가 유지되어 계속 로컬에만 남는다.

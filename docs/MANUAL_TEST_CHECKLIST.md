@@ -13,7 +13,7 @@
 ## 2. 설치·초기화 및 진단
 
 ### M-01. 크로스 플랫폼 제로-빌드 실행 확인 (`RQ-16`, `DC-01`, `DC-08`)
-- **사전 조건**: Node 24 LTS가 설치된 macOS 로컬 머신 및 Linux 클라우드 VM.
+- **사전 조건**: Node 22.13 이상(권장 Node 24 LTS)이 설치된 macOS 로컬 머신 및 Linux 클라우드 VM.
 - **절차**: 전역 CLI가 없는 빈 폴더에서 `npx @kimjinwoo/daytrace --version` 및 `npx @kimjinwoo/daytrace --help`를 각각 실행한다. `npx -y @kimjinwoo/daytrace bootstrap --store OWNER/daytrace-store --store-account LOGIN --offline`으로 설치한 세 스킬의 버전 고정 명령을 확인한다. 공개 npm 검증은 모의 레지스트리 테스트와 구분한다.
 - **합격 기준**: 네이티브 C++ 컴파일 과정 없이 즉시 실행되고, 명령 목록과 버전이 출력되며 종료 코드 0을 반환한다.
 
@@ -147,3 +147,6 @@
 - [ ] 대화 중 `doctor --json`에서 등록 루트가 체크아웃 상위 폴더이고 `env=cloud`인지 확인한다. 대화를 끝내고 집 맥에서 `recall`로 두 저장소 작업과 `show ID --transcript` 대화를 확인한다.
 - [ ] `daytrace-store`를 저장소 목록에서 뺀 환경에서 새 대화가 정상 시작되고(시작 스크립트 성공), `doctor`가 원인과 Outbox 보류 건수를 보여 주는지 확인한다.
 - [ ] 회사 루트(`--work`)의 세션 대화와 파일 경로·요청 문구가 원격 `workstreams.json`과 `transcripts/`에 없는지 확인한다.
+- [ ] 같은 클라우드 환경에서 새 대화 두 개를 연달아 시작하고 각 대화의 `doctor --json`에서 `machine_id`가 서로 다른지 확인한다(시작 스크립트 결과 캐시 대비).
+- [ ] 클라우드 대화에서 응답이 끝난 뒤 1~2분 안에 `doctor`의 `last_capture.trigger=hook`이 보이는지 확인한다. 보이지 않으면 `~/.claude/settings.json`의 `# daytrace-hook` 항목과 `~/.local/share/daytrace/logs/capture.log`를 기록한다.
+- [ ] Linux 로컬에서 `setup`이 `scheduled.installed=false`와 이유를 반환하고 Claude Code 훅으로만 수집되는지 확인한다.

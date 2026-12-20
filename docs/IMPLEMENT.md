@@ -1,6 +1,6 @@
 # daytrace — 구현 계획
 
-- 상태: v0.1.3 배포, Phase 8.2 자동 검증 완료. Phase 9(v0.1.4) 구현 중
+- 상태: v0.1.3 배포, Phase 9(v0.1.4) 구현·자동 검증 완료(배포 전, 실환경 확인은 수동 검증 대상)
 - 갱신일: 2026-12-20
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -345,13 +345,31 @@ Refs: RQ-02, RQ-03, RQ-04, RQ-07, RQ-08, RQ-10, RQ-11, RQ-16, RQ-17, RQ-18, DC-0
 
 - **진입 조건**: v0.1.3과 Phase 8.2가 `npm run check` 67개 통과 상태. 2026-12-20 사용자가 혼합 세션 업로드 규칙 변경과 설정 개편을 승인했다. 구현 전 재현 실험으로 아래 결함을 확인했다: 커밋 제목·파일 경로 검색 0건, 체크포인트 요약이 다음 스캔에서 Git 문구로 교체, 로컬 main이 오래된 squash 머지 삭제를 `deleted_unmerged`로 판정, `for-each-ref` 1회 실패 시 활성 브랜치 전체가 삭제로 기록, 24개월 누적 시 변경 없는 동기화마다 GET 27회·카탈로그 PUT 1회, 오타 옵션 무시, 클라우드에서 `--root .`일 때 다른 체크아웃 미수집·혼합 세션 대화 미업로드, `--schedule`이 마지막 실행 루트만 예약.
 - **구현 체크리스트**:
-  - [ ] 기준 문서 4종에 Phase 9 계약과 혼합 세션 규칙 변경을 먼저 반영한다.
-  - [ ] `scan`·`capture`·`init`·`bootstrap`·`setup`·`cloud-init`의 허용 옵션 검사(RQ-18).
-  - [ ] Workstream 요약 순위·상태 필드 분리, 병합 규칙, `commits`·`files`·`prompts` 수집, FTS `context_text` 마이그레이션, 정책별 전송 제거, Claude `ai-title` 제목(RQ-18, DC-10, DC-12).
-  - [ ] `origin/<default>` 기반 머지 판정, `for-each-ref` 실패 가드, 스캔 시각에 따른 카탈로그 변경 제거(RQ-03, RQ-18).
-  - [ ] 동기화 영수증과 트리 기반 가져오기, 트리 미지원 폴백(RQ-10).
-  - [ ] 혼합 세션 업로드 규칙 변경과 임시 폴더 중립 처리(Phase 8.2 변경).
-  - [ ] `setup`, `cloud-init`, `hook`, 안정 CLI 복사, LaunchAgent `RunAtLoad`·로그·등록 루트 실행, `last_capture`, `doctor` 확장, 환경 판정 보강, 스킬·도움말 명령 갱신(RQ-17).
-  - [ ] README 상단을 로컬 1줄·클라우드 1줄·확인 1줄로 재작성하고 버전 기록은 아래로 내린다. 패키지 0.1.4, `engines.node >= 22.13.0`.
+  - [x] 기준 문서 4종에 Phase 9 계약과 혼합 세션 규칙 변경을 먼저 반영한다.
+  - [x] `scan`·`capture`·`init`·`bootstrap`·`setup`·`cloud-init`의 허용 옵션 검사(RQ-18).
+  - [x] Workstream 요약 순위·상태 필드 분리, 병합 규칙, `commits`·`files`·`prompts` 수집, FTS `context_text` 마이그레이션, 정책별 전송 제거, Claude `ai-title` 제목(RQ-18, DC-10, DC-12).
+  - [x] `origin/<default>` 기반 머지 판정, `for-each-ref` 실패 가드, 스캔 시각에 따른 카탈로그 변경 제거(RQ-03, RQ-18).
+  - [x] 동기화 영수증과 트리 기반 가져오기, 트리 미지원 폴백(RQ-10).
+  - [x] 혼합 세션 업로드 규칙 변경과 임시 폴더 중립 처리(Phase 8.2 변경).
+  - [x] `setup`, `cloud-init`, `hook`, 안정 CLI 복사, LaunchAgent `RunAtLoad`·로그·등록 루트 실행, `last_capture`, `doctor` 확장, 환경 판정 보강, 스킬·도움말 명령 갱신(RQ-17).
+  - [x] README 상단을 로컬 1줄·클라우드 1줄·확인 1줄로 재작성하고 버전 기록은 아래로 내린다. 패키지 0.1.4, `engines.node >= 22.13.0`.
 - **기준 검증**: `npm run check` 전체 통과. 새 테스트: `test/setup.test.ts`(로컬 설정 반복 실행 루트 유지, 클라우드 체크아웃 상위 자동 등록, 훅 병합·멱등·잘못된 JSON 거부, 훅 작업자 잠금·dirty·최소 간격, 여러 저장소를 오간 클라우드 세션의 대화 업로드, 원격 실패 시 cloud-init 종료 코드 0), `test/recall-quality.test.ts`(커밋 제목·파일·첫 요청 검색, 체크포인트 요약 보존, 정책별 필드 제거), `test/branch-tracking.test.ts`(오래된 로컬 main의 squash 머지 판정, Git 실패 가드, 변화 없는 스캔의 카탈로그 불변), `test/sync-cost.test.ts`(24개월 누적 후 변경 없는 동기화 GET·PUT 상한, 트리 미지원 폴백, 원격 파일 누락 재전송), 옵션 오타 거부.
 - **종료 기준**: 위 결함 재현 시나리오가 모두 기대 결과로 바뀌고 기존 테스트가 통과한다. 실제 Claude Code 클라우드 환경과 macOS 재부팅은 [수동 검증](MANUAL_TEST_CHECKLIST.md)의 Phase 9 항목으로 남긴다.
+- **검증 결과 (2026-12-20)**: Node 22.23, `npm run check` 84/84 통과(진입 시 67개에 Phase 9 테스트 17개 추가). 진입 조건의 결함 재현 시나리오(검색 0건, 요약 덮어쓰기, squash 판정, `for-each-ref` 실패, 동기화 GET 27회, 옵션 오타, 클라우드 다른 체크아웃 미수집, 혼합 세션 미업로드, 예약 루트 덮어쓰기)를 각각 테스트로 고정했다. `test/setup.test.ts`는 임시 홈·모의 gh로 로컬 `setup` 반복 실행, 훅 병합·멱등, 잘못된 설정 JSON 거부, 작업자 잠금·재시도 상한, `cloud-init`이 체크아웃 상위 폴더를 등록하고 머신 ID를 만들지 않는 것, 설치된 훅 명령을 셸로 실행했을 때 두 체크아웃과 두 저장소를 오간 세션 대화가 업로드되고 다른 기기에서 `ai-title`로 검색되는 것을 확인한다.
+- **구현 중 결정**:
+  - `cloud-init`은 첫 수집을 하지 않고 가져오기까지만 한다. 시작 스크립트 결과가 환경 스냅샷으로 재사용될 수 있어 머신 ID를 만들면 여러 세션이 같은 ID를 공유하기 때문이다. 각 세션의 첫 훅 수집이 ID를 만든다.
+  - 마지막 수집 기록은 SQLite `meta` 대신 `$DAYTRACE_HOME/last-capture.json`에 둔다. 동기화 실패 시에도 데이터베이스 상태와 무관하게 남기고 `doctor`가 열기 전에도 읽을 수 있다.
+  - 체크포인트가 Git 상태 문구를 막지 않도록 `state_at`을 `status_at`과 분리했다.
+  - `setup --no-agents`는 `config.no_agents`로 남겨 훅·예약 수집에도 적용하고, `--agents`로만 해제한다.
+  - 훅 진입점(`bin/daytrace.js`의 `hook stop|session-end`)은 `node:sqlite`를 읽지 않아 경고 출력 없이 즉시 끝난다.
+  - 상한은 `commits` 20, `files` 40, `prompts` 5로 정했다(카탈로그 크기 유지).
+- **남은 수동 확인**: [Phase 9 수동 검증](MANUAL_TEST_CHECKLIST.md#phase-9-한-번-설정-자동-수집-v014). 특히 Claude Code on the web이 시작 스크립트로 쓴 `~/.claude/settings.json` 훅을 세션에서 실행하는지, macOS 재부팅 후 `RunAtLoad` 실행을 실제로 확인해야 한다.
+
+Files:
+- `src/capture.ts`, `src/setup.ts`, `src/core/args.ts`, `src/skills/hooks.ts` (new)
+- `bin/daytrace.js`, `src/cli.ts`, `src/core/merge.ts`, `src/core/paths.ts`, `src/core/types.ts`, `src/core/version.ts`, `src/retention.ts` (modified)
+- `src/ai/commands.ts`, `src/ai/pipeline.ts`, `src/collectors/git.ts`, `src/collectors/related.ts`, `src/collectors/agents/claude.ts`, `src/collectors/agents/distiller.ts`, `src/collectors/agents/index.ts` (modified)
+- `src/store/db.ts`, `src/store/search.ts`, `src/sync/engine.ts`, `src/sync/gh-api.ts`, `src/skills/guide.ts`, `src/skills/install.ts`, `src/skills/schedule.ts` (modified)
+- `test/setup.test.ts`, `test/recall-quality.test.ts`, `test/branch-tracking.test.ts`, `test/sync-cost.test.ts` (new)
+- `test/bootstrap.test.ts`, `test/cli.test.ts`, `test/npx.test.ts`, `test/phase5.test.ts`, `test/phase7.test.ts`, `test/sync.test.ts` (modified)
+- `package.json`, `package-lock.json`, `README.md`, `docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/IMPLEMENT.md`, `docs/MANUAL_TEST_CHECKLIST.md` (modified)
