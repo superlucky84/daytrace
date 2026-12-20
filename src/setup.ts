@@ -14,7 +14,7 @@ import { DaytraceStore } from './store/db.js';
 import { pullContext } from './sync/engine.js';
 import type { Remote } from './sync/gh-api.js';
 
-export const SETUP_VALUE_FLAGS = ['--store', '--store-account', '--personal', '--work', '--every', '--ai-provider'];
+export const SETUP_VALUE_FLAGS = ['--store', '--store-account', '--personal', '--every', '--ai-provider'];
 export const SETUP_FLAGS = [
   '--no-schedule',
   '--no-hooks',
@@ -142,10 +142,9 @@ export async function runSetup(args: readonly string[]): Promise<SetupResult> {
   const ai = values(args, '--ai-provider')[0];
   if (ai && !['claude', 'codex', 'antigravity', 'none'].includes(ai))
     throw new CliError('invalid_argument', 'Invalid --ai-provider');
-  const requests = [
-    ...values(args, '--personal').map((dir) => ({ path: directory(dir), profile: 'personal' as const })),
-    ...values(args, '--work').map((dir) => ({ path: directory(dir), profile: 'work' as const })),
-  ];
+  // Summary-only roots keep no conversations, so setup offers full roots only;
+  // init --profile work still restricts a root.
+  const requests = values(args, '--personal').map((dir) => ({ path: directory(dir), profile: 'personal' as const }));
   const offline = args.includes('--offline');
   if (offline && args.includes('--create-private'))
     throw new CliError('invalid_argument', '--offline cannot create the store');
@@ -157,7 +156,7 @@ export async function runSetup(args: readonly string[]): Promise<SetupResult> {
   if (!workspaces.length)
     throw new CliError(
       'invalid_argument',
-      'Register at least one folder: setup --personal ~/dev [--work ~/work]. Each folder may hold many Git repositories.',
+      'Register at least one folder: setup --personal ~/dev. Each folder may hold many Git repositories.',
     );
 
   const warnings: string[] = [];

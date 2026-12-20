@@ -10,7 +10,7 @@ export function agentGuide(version: string) {
     {
       title: 'Set up only when needed',
       guidance:
-        'For an authorized setup, replace OWNER/REPO and LOGIN with the approved destination and account, and DIR with folders the user approved. If unknown, ask for them. On a local computer run setup once from any folder: it registers the folders (each may hold many repositories), installs Codex, Claude Code and Antigravity skills plus Claude Code hooks, captures once and, on macOS, repeats capture every 10 minutes and after login. Re-run it to add folders; restrictions are kept. Use --work DIR for summary-only work, --no-agents for metadata only, --offline without network. In a cloud environment put cloud-init in the setup script instead; it watches the folder holding the checkouts and never blocks the session start.',
+        'For an authorized setup, replace OWNER/REPO and LOGIN with the approved destination and account, and DIR with folders the user approved. If unknown, ask for them. On a local computer run setup once from any folder: it registers the folders (each may hold many repositories), installs Codex, Claude Code and Antigravity skills plus Claude Code hooks, captures once and, on macOS, repeats capture every 10 minutes and after login. Re-run it to add folders; restrictions are kept. Use --no-agents for metadata only, --offline without network. In a cloud environment put cloud-init in the setup script instead; it watches the folder holding the checkouts and never blocks the session start.',
       commands: [
         cli + ' setup --store OWNER/REPO --store-account LOGIN --personal DIR --json',
         cli + ' cloud-init --store OWNER/REPO --store-account LOGIN --json',

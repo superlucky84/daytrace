@@ -14,7 +14,9 @@ import {
   type EnvKind,
   type MachinePathRecord,
   type SyncPolicy,
+  type WorkspaceRootConfig,
 } from '../../core/types.js';
+import { resolveEffectivePolicy } from '../workspace.js';
 import type { DaytraceStore } from '../../store/db.js';
 import { resolveRepoIdentity } from '../git.js';
 import { defaultWmuxDbPath, loadWmuxEnrichmentMap } from '../wmux.js';
@@ -49,6 +51,10 @@ export interface ScanAgentLogsOptions {
   model?: Model;
   queueSummaries?: boolean;
   allowedRepos?: Set<string>;
+  /** Registered roots, so restricted roots and temp-folder checkouts are judged correctly. */
+  roots?: readonly WorkspaceRootConfig[];
+  /** Temp folders whose unregistered checkouts are throwaway clones. Defaults to the OS temp folders. */
+  tempRoots?: readonly string[];
   linkRepositories?: (
     sources: ReadonlySet<string>,
     session: string,
@@ -120,6 +126,8 @@ function findEnclosingGitRepo(startPath: string | undefined): string | null {
   return null;
 }
 
+const UNMAPPED = 'unmapped:local';
+
 function resolveSessionRepoId(
   cwd: string | undefined,
   touchedFiles: readonly string[],
@@ -140,11 +148,11 @@ function resolveSessionRepoId(
     return resolveRepoIdentity(enclosing).repoId;
   }
 
-  return 'unmapped:local';
+  return UNMAPPED;
 }
 
-// Scratch files under the OS temp folder say nothing about which repository a
-// session belongs to, unless a registered checkout itself lives there.
+// Scratch clones under the OS temp folder say nothing about which repository a
+// session belongs to, unless a registered root itself lives there.
 const TEMP_ROOTS = [
   ...new Set(
     [os.tmpdir(), '/tmp'].flatMap((dir) => {
@@ -157,14 +165,56 @@ const TEMP_ROOTS = [
   ),
 ];
 
-function neutralPath(source: string, machinePaths: readonly MachinePathRecord[]) {
+const within = (parent: string, child: string) => child === parent || child.startsWith(parent + path.sep);
+
+/** The nearest folder holding `.git` at or above `source`, even for files not created yet. */
+function enclosingCheckout(source: string, cache: Map<string, string | null>): string | null {
+  const visited: string[] = [];
+  let found: string | null = null;
+  for (let dir = path.resolve(source); ; dir = path.dirname(dir)) {
+    const known = cache.get(dir);
+    if (known !== undefined) {
+      found = known;
+      break;
+    }
+    visited.push(dir);
+    if (fs.existsSync(path.join(dir, '.git'))) {
+      found = dir;
+      break;
+    }
+    if (path.dirname(dir) === dir) break;
+  }
+  for (const dir of visited) cache.set(dir, found);
+  return found;
+}
+
+/**
+ * Paths that never decide where a session belongs (Phase 9.6): files outside any
+ * Git checkout (dotfiles, tmux or vim settings, /etc, package caches, scratch
+ * files), a home folder kept in Git, tool checkouts in hidden home folders, and
+ * throwaway clones in the temp folder. Paths inside a restricted root still count.
+ */
+export function neutralPath(
+  source: string,
+  machinePaths: readonly MachinePathRecord[],
+  roots: readonly WorkspaceRootConfig[] = [],
+  cache: Map<string, string | null> = new Map(),
+  home: string = os.homedir(),
+  temps: readonly string[] = TEMP_ROOTS,
+) {
   if (!path.isAbsolute(source) || matchPathToMachineRepo(source, machinePaths)) return false;
-  const root = TEMP_ROOTS.find((dir) => source === dir || source.startsWith(dir + path.sep));
-  if (!root) return false;
-  // A checkout inside the temp folder (even one not scanned yet) is still a repository.
-  for (let dir = path.resolve(source); dir !== root && dir !== path.dirname(dir); dir = path.dirname(dir))
-    if (fs.existsSync(path.join(dir, '.git'))) return false;
-  return true;
+  const absolute = path.resolve(source);
+  const root = roots
+    .filter((r) => within(path.resolve(r.path), absolute))
+    .sort((a, b) => b.path.length - a.path.length)[0];
+  if (root && (root.profile !== 'personal' || resolveEffectivePolicy(root) !== 'full')) return false;
+  const checkout = enclosingCheckout(absolute, cache);
+  if (!checkout) return true;
+  if (within(checkout, path.resolve(home))) return true;
+  const inHome = path.relative(path.resolve(home), checkout);
+  if (inHome && !inHome.startsWith('..') && !path.isAbsolute(inHome) && inHome.split(path.sep)[0]!.startsWith('.'))
+    return true;
+  return !root && temps.some((temp) => within(path.resolve(temp), checkout));
 }
 
 function workstreamIdForSession(repoId: string, sessionId: string, existingWsId?: string): string {
@@ -211,6 +261,7 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
   ];
 
   const machinePaths = store.listMachinePaths(machineId);
+  const checkouts = new Map<string, string | null>();
   const wmuxMap = loadWmuxEnrichmentMap(options.wmuxDbPath ?? defaultWmuxDbPath());
 
   const failures: AgentLogsScanResult['failures'] = [];
@@ -265,9 +316,13 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     const sid = JSON.stringify([delta.provider, delta.session_id]);
     // Keep file-only crossings visible to subsequent incremental captures.
     parsed.nextCursor.meta_json.contexts = [...sources];
-    const relevant = new Set([...sources].filter((source) => !neutralPath(source, machinePaths)));
+    const relevant = new Set(
+      [...sources].filter((source) => !neutralPath(source, machinePaths, options.roots, checkouts, os.homedir(), options.tempRoots)),
+    );
     const natural = resolveSessionRepoId(delta.cwd, delta.touched_files, machinePaths);
-    const oldRepo = store.db.prepare('SELECT value FROM meta WHERE key=?').get('origin:' + sid)?.value;
+    const recorded = store.db.prepare('SELECT value FROM meta WHERE key=?').get('origin:' + sid)?.value;
+    // Older versions recorded sessions started outside any repository under this placeholder.
+    const oldRepo = recorded === UNMAPPED ? undefined : recorded;
     const link = options.linkRepositories?.(
       relevant,
       sid,
@@ -277,10 +332,12 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     const repoId = link?.anchor ?? natural;
     // Phase 9: a session across registered personal/full repositories only is shareable
     // under its starting repository. Anything else stays local, as before.
+    // Only neutral paths so far (e.g. started in the home folder): nothing to protect
+    // yet, so leave no sticky mark and decide again once a repository appears.
     const ambiguous =
       !link &&
-      (!relevant.size ||
-        (oldRepo !== undefined && oldRepo !== repoId) ||
+      relevant.size > 0 &&
+      ((oldRepo !== undefined && oldRepo !== repoId) ||
         [...relevant].some(
           (source) =>
             !path.isAbsolute(source) || matchPathToMachineRepo(source, machinePaths)?.repoId !== repoId,
@@ -288,7 +345,8 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     if (ambiguous)
       store.db.prepare("INSERT OR REPLACE INTO meta VALUES (?, 'local-only')").run('blocked:' + sid);
     if (options.allowedRepos && !options.allowedRepos.has(repoId)) continue;
-    store.db.prepare('INSERT OR IGNORE INTO meta VALUES (?,?)').run('origin:' + sid, repoId);
+    if (relevant.size && repoId !== UNMAPPED)
+      store.db.prepare('INSERT OR IGNORE INTO meta VALUES (?,?)').run('origin:' + sid, repoId);
     const blocked = store.blockedSession(delta.provider, delta.session_id);
     const repoPolicy: SyncPolicy = blocked
       ? 'local-only'

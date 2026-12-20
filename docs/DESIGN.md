@@ -270,13 +270,13 @@ DC-08에 따라 빌드된 dist와 bin을 npm에 배포한다. bootstrap과 skill
 
 ## Phase 8.2 수집 범위
 
-capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 직접 연결된 경우만 추가한다. 추가 대상은 설정에 등록된 personal/full Git 루트여야 한다. 추가 범위를 AI 요약, 체크포인트의 전송 범위로 사용하지 않는다. 분리된 작업 흐름에는 저장소 ID, Git 브랜치, 커밋 제목 및 문서 위치만 포함한다. Phase 9부터 혼합 대화는 연결이 성립하면(모든 경로가 등록된 personal/full 저장소로 해석되고 시작 저장소를 포함) 차단하지 않고 시작 저장소의 대화로 업로드한다. OS 임시 폴더(`os.tmpdir()`, `/tmp`) 경로는 저장소 판정에서 중립으로 취급한다. 연결이 성립하지 않으면 이전처럼 `blocked:` 표시로 로컬에만 남긴다. 로그 없는 환경에서는 capture --root DIR --related-root OTHER로 같은 검사를 거친다.
+capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 직접 연결된 경우만 추가한다. 추가 대상은 설정에 등록된 personal/full Git 루트여야 한다. 추가 범위를 AI 요약, 체크포인트의 전송 범위로 사용하지 않는다. 분리된 작업 흐름에는 저장소 ID, Git 브랜치, 커밋 제목 및 문서 위치만 포함한다. Phase 9부터 혼합 대화는 연결이 성립하면(모든 경로가 등록된 personal/full 저장소로 해석되고 시작 저장소를 포함) 차단하지 않고 시작 저장소의 대화로 업로드한다. 판정에서 중립으로 취급하는 경로(Phase 9.6)는 빼고 본다. 연결이 성립하지 않으면 이전처럼 `blocked:` 표시로 로컬에만 남긴다. 로그 없는 환경에서는 capture --root DIR --related-root OTHER로 같은 검사를 거친다.
 
 ## Phase 9 한 번 설정 자동 수집과 수집 품질 (v0.1.4)
 
 ### 9.1 설정 진입점
-- `setup --store OWNER/REPO [--store-account LOGIN] [--personal DIR]... [--work DIR]... [--every 10m] [--no-schedule] [--no-hooks] [--no-agents|--agents] [--offline] [--ai-provider NAME] [--create-private]`
-  - 실행 위치와 무관하다. DIR은 절대경로로 바꿔 등록한다(`--personal`→`personal`/`full`, `--work`→`work`/`summary-only`). 기존 루트는 유지하고 추가만 한다. 첫 실행에 루트가 하나도 없으면 거부한다.
+- `setup --store OWNER/REPO [--store-account LOGIN] [--personal DIR]... [--every 10m] [--no-schedule] [--no-hooks] [--no-agents|--agents] [--offline] [--ai-provider NAME] [--create-private]`
+  - 실행 위치와 무관하다. DIR은 절대경로로 바꿔 `personal`/`full`로 등록한다. 기존 루트는 유지하고 추가만 하며, 이미 제한된 루트(`init --profile work`·`--policy`로 지정)는 완화하지 않는다. 첫 실행에 루트가 하나도 없으면 거부한다. 요약 전용 루트는 `setup`에서 받지 않는다(대화가 남지 않아 실익이 작음, 2026-12-20 사용자 판단).
   - 순서: 설정 저장 → 스킬 설치 → Claude Code 훅 설치 → (오프라인이 아니면) 원격 연결·가져오기 → 등록된 모든 루트 첫 수집 → macOS LaunchAgent 설치. 원격 실패·오프라인이면 첫 수집 대신 로컬 `scan`으로 색인만 만들고(다음 수집이 업로드), 원격 실패는 `remote_unavailable`·종료 코드 1로 보고한다. 설정·스킬·훅·예약은 남는다.
   - `--no-agents`는 `config.no_agents = true`로 남아 이후 무인 수집(훅·LaunchAgent)도 세션을 제외한다. 해제는 `--agents`로만 한다(루트 추가 재실행이 세션 업로드를 켜지 않게).
   - 같은 `DAYTRACE_HOME`이 다른 저장소에 묶여 있으면 `store_mismatch`로 거부한다. macOS가 아니면 예약 대신 `{installed:false, reason}`을 반환한다.
@@ -311,7 +311,16 @@ capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 �
 - 브랜치 레코드 `last_seen_at`은 스캔 시각이 아니라 `max(head 커밋 시각, 최초 관찰 시각)`이다. 기본 브랜치 작업 흐름도 스캔 시각 대신 Git·문서 시각을 쓴다. 변화가 없는 스캔은 카탈로그를 바꾸지 않는다.
 - 삭제 판정은 로컬 기본 브랜치와 `origin/<default>`를 함께 사용한다.
 
-### 9.6 알려진 제약
+### 9.6 판정에서 빼는 경로 (중립 경로)
+대화가 로컬에만 남는 경계는 실제 프로젝트 저장소로 좁힌다. 아래 경로는 세션의 저장소 판정과 연결 판정에서 제외한다. 단, 등록된 루트 중 제한된 루트(`work` 프로필이거나 `full`이 아닌 정책) 안의 경로는 중립이 아니다.
+- Git 체크아웃 안에 있지 않은 경로: 홈의 설정 파일(`~/.zshrc`, `~/.tmux.conf`), `/etc`, `/opt`, 전역 패키지·캐시, 등록 루트 바로 아래의 메모 파일, 임시 파일.
+- 홈 폴더 자체가 Git 저장소인 dotfiles 구성(체크아웃 루트가 홈이거나 그 상위).
+- 홈의 숨김 폴더 안 체크아웃: `~/.config/nvim`, `~/.tmux/plugins/*`, `~/.vim/pack/*` 등 도구 설정·플러그인.
+- 등록 루트 밖의 OS 임시 폴더(`os.tmpdir()`, `/tmp`) 안 체크아웃: 참고용 임시 복제.
+- 이미 스캔된 저장소 경로(`machine_paths`)는 항상 저장소로 본다.
+남는 차단 사유는 (1) 등록되지 않은 일반 프로젝트 체크아웃(예: `~/src/other`), (2) 제한된 루트, (3) 시작 저장소가 바뀐 경우다. 중립 경로만 남아 아직 어느 저장소도 가리키지 않는 단계(예: 홈에서 시작한 대화)는 차단 표시를 남기지 않고, `unmapped:local`을 시작 저장소(`origin:`)로 기록하지 않는다. 이후 등록된 저장소로 들어가면 그 저장소의 대화가 된다. 이전 판정으로 이미 남은 `blocked:` 표시는 유지한다.
+
+### 9.7 알려진 제약
 - 훅은 Claude Code만 지원한다. Codex·Antigravity는 스킬 지시(`capture`)와 macOS LaunchAgent가 수집한다.
 - 로컬 반복 수집은 macOS LaunchAgent만 지원한다. Linux·Windows 로컬은 Claude Code 훅과 수동 `capture`에 의존한다.
 - 클라우드 훅은 Claude Code가 세션 시작 때 사용자 설정(`~/.claude/settings.json`)을 읽는다는 전제에 기대므로 `doctor`의 `hooks`·`last_capture`로 확인한다. 세션이 끝나기 직전의 마지막 응답은 최소 간격 때문에 최대 60초 늦게 수집될 수 있다(세션 종료 훅은 즉시 실행).

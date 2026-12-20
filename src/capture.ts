@@ -218,6 +218,7 @@ export async function runCapture(
           model,
           queueSummaries: !!cfg.ai_provider,
           allowedRepos: scope,
+          roots: policies,
           linkRepositories: related?.link,
           transcriptCacheDir: paths.transcriptCacheDir,
           machineId,

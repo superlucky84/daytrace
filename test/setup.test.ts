@@ -100,16 +100,16 @@ it('sets up a local computer from any folder in one command and re-runs safely',
   assert.equal(w.run(['setup', ...store, '--personal', path.join(w.home, 'nope')], { code: 1 }).error, 'invalid_path');
 
   // Run from an unrelated folder: roots are absolute and every repository below them counts.
-  const first = w.run(['setup', ...store, '--personal', dev, '--work', work], { cwd: os.tmpdir() });
+  assert.equal(w.run(['setup', ...store, '--work', work], { code: 1 }).error, 'invalid_argument', 'no summary-only roots');
+  const first = w.run(['setup', ...store, '--personal', dev], { cwd: os.tmpdir() });
   assert.equal(first.ok, true);
   assert.deepEqual(
     first.workspaces.map((x: { path: string; profile: string }) => [x.path, x.profile]),
-    [
-      [dev, 'personal'],
-      [work, 'work'],
-    ],
+    [[dev, 'personal']],
   );
-  assert.deepEqual(first.capture.repos.sort(), ['github.com/demo/alpha', 'github.com/demo/beta', 'github.com/demo/gamma']);
+  assert.deepEqual(first.capture.repos.sort(), ['github.com/demo/alpha', 'github.com/demo/beta']);
+  // A root restricted with init (older setups) stays restricted when setup runs again.
+  w.run(['init', '--root', work, '--profile', 'work']);
   assert.equal(first.hooks.installed, true);
   assert.equal(first.installed.length, 3);
   if (process.platform !== 'darwin') assert.equal(first.scheduled.installed, false);

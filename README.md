@@ -16,8 +16,7 @@ Codex·Claude Code·Antigravity로 여러 저장소와 컴퓨터를 오가며 �
 npx -y @kimjinwoo/daytrace@latest setup --store OWNER/daytrace-store --store-account LOGIN --personal ~/dev
 ```
 
-- `--personal DIR`: 그 아래 모든 Git 저장소(4단계 깊이까지)를 대화까지 전체 동기화합니다. 폴더마다 반복할 수 있습니다.
-- `--work DIR`: 회사 저장소처럼 요약만 보낼 폴더입니다(`summary-only`).
+- `--personal DIR`: 그 아래 모든 Git 저장소(4단계 깊이까지)를 대화까지 전체 동기화합니다. 폴더마다 반복할 수 있습니다. 올리면 안 되는 저장소는 이 폴더들 밖에 두세요.
 - 하는 일: 폴더 등록 → Codex·Claude Code·Antigravity 스킬 설치 → Claude Code 훅 설치(응답이 끝날 때마다 백그라운드 수집) → 첫 수집·업로드 → macOS면 10분마다와 로그인 직후 자동 수집 예약.
 - **재부팅 후에는 할 일이 없습니다.** macOS는 로그인하면 다시 돌고, 에이전트를 열어 둘 필요도 없습니다. 다른 OS는 Claude Code 훅이 수집합니다.
 - 폴더를 추가하려면 같은 명령을 `--personal 새폴더`로 다시 실행하세요. 기존 폴더와 제한은 유지됩니다.
@@ -70,7 +69,9 @@ npx -y @kimjinwoo/daytrace@latest checkpoint "결정과 남은 일"
 | Claude Code 클라우드 | 응답마다 + 세션 종료 시(훅) |
 | Codex·Antigravity | 훅이 없어 스킬 지시(`capture`) 또는 macOS 예약으로 수집 |
 
-- 여러 저장소를 오간 대화는 관련 저장소가 **모두 등록된 personal/full**이면 시작 저장소의 대화로 업로드합니다. 하나라도 등록되지 않았거나 제한(`work`, `local-only`)이 있으면 로컬에만 남습니다. OS 임시 폴더는 판정에서 제외합니다. 이전 버전에서 로컬에만 남긴 대화는 계속 로컬에 남습니다.
+- 여러 저장소를 오간 대화는 관련 저장소가 **모두 등록된 폴더 안**이면 시작 저장소의 대화로 업로드합니다.
+- 작업 중 건드린 저장소 밖 파일은 판정에 쓰지 않습니다: 홈의 설정 파일(`~/.zshrc`, `~/.tmux.conf`), `~/.config/nvim` 같은 숨김 폴더의 설정 저장소, dotfiles 저장소인 홈 폴더, `/etc`·`/opt`·패키지 캐시, `/tmp`의 임시 파일과 임시 복제. 홈 폴더에서 대화를 시작해 저장소로 옮겨 가도 그 저장소의 대화가 됩니다.
+- 대화가 로컬에만 남는 경우는 **등록하지 않은 프로젝트 저장소**(예: `~/src/other`)나 `init --profile work`·`--policy`로 제한한 폴더를 건드렸을 때뿐입니다. 클라우드에서는 로컬에만 남은 대화가 VM과 함께 사라지니, 쓰는 저장소는 체크아웃 폴더에 두세요. 이전 버전에서 로컬에만 남긴 대화는 그대로입니다.
 - 커밋하지 않은 변경 내용 자체는 백업하지 않습니다. 임시 VM이 갑자기 사라지면 마지막 응답 이후 기록이 빠질 수 있습니다.
 - 정책을 바꿔도 이미 올린 기록은 지워지지 않습니다.
 
@@ -108,7 +109,7 @@ daytrace show SESSION_OR_WORKSTREAM_ID --transcript
 
 If the store is missing, check the active account and permissions. Only run `daytrace init --root ~/work --profile work --create-private` if you want to create `<login>/daytrace-store`. A workstream ID selects its most recent session.
 
-The work profile defaults to `summary-only`. Personal defaults to `full`, including distilled conversations. Set `--policy local-only` to exclude a repository. Agent discovery searches the user's agent log directories independently of the Git roots. A session that spans repositories uploads under its starting repository only when every repository it touched is a registered personal/full one. Sessions that touch an unregistered or restricted repository, or cannot be attributed, stay local. Use `scan --no-agents` to skip collection. Review your policies before the first sync. Policy changes do not erase data already published.
+The work profile defaults to `summary-only`. Personal defaults to `full`, including distilled conversations. Set `--policy local-only` to exclude a repository. Agent discovery searches the user's agent log directories independently of the Git roots. A session that spans repositories uploads under its starting repository when every repository it touched is a registered personal/full one. Paths outside project checkouts (dotfiles, editor and tmux settings, a home folder kept in Git, hidden tool folders, system and package paths, temp files and temp clones) are ignored for this decision. Sessions that touch an unregistered project checkout or a restricted root stay local. Use `scan --no-agents` to skip collection. Review your policies before the first sync. Policy changes do not erase data already published.
 
 Sync pulls the catalog and three calendar months of events. If access fails, keep the local daytrace data directory and retry `daytrace sync` after restoring access. Pending writes are tracked in SQLite and pending archive copies are held in `outbox/`. Use `--json` for machine-readable output.
 
