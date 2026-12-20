@@ -6,6 +6,7 @@ import { redactText } from '../../core/redaction.js';
 import type {
   AgentProvider,
   DaytraceEvent,
+  Workstream,
   EnvKind,
   MachinePathRecord,
   SyncPolicy,
@@ -204,14 +205,17 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
       failures.push({ file: target.filePath, reason: `${parsed.skippedMalformed} malformed JSONL record(s)` });
     }
     if (!parsed.delta) {
+      if (parsed.wasReset) parsed.nextCursor.meta_json.reset_pending = true;
       store.setScanCursor(parsed.nextCursor);
       continue;
     }
 
+    if (prevCursor?.meta_json.reset_pending) parsed.wasReset = true;
+    delete parsed.nextCursor.meta_json.reset_pending;
     const delta = parsed.delta;
     const repoId = resolveSessionRepoId(delta.cwd, delta.touched_files, machinePaths);
     const repoPolicy: SyncPolicy =
-      store.getRepoPolicy(repoId)?.policy ?? (env === 'cloud' ? 'full' : 'full');
+      store.getRepoPolicy(repoId)?.policy ?? 'full';
 
     const wmuxInfo = wmuxMap.get(delta.session_id);
     if (wmuxInfo) wmuxEnriched++;
@@ -264,7 +268,7 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
       (ws) => repoId !== 'unmapped:local' && ws.repos.includes(repoId),
     );
     const wsId = workstreamIdForSession(repoId, delta.session_id, matchingWs?.workstream_id);
-    const incoming: import("../../core/types.js").Workstream = {
+    const incoming: Workstream = {
       workstream_id: wsId,
       title: matchingWs?.title ?? `${delta.provider} — ${repoId.split('/').pop() ?? delta.session_id}`,
       status: matchingWs?.status ?? 'active',

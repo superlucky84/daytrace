@@ -1,3 +1,8 @@
+import { Remote } from './sync/gh-api.js';
+import { showTranscript, sync } from './sync/engine.js';
+import { defaultClaudeRoot } from './collectors/agents/claude.js';
+import { defaultCodexHome } from './collectors/agents/codex.js';
+import { defaultAntigravityRoots } from './collectors/agents/antigravity.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,12 +14,7 @@ import {
   resolveDaytracePaths,
   resolveOrCreateMachineId,
 } from './core/paths.js';
-import type {
-  DaytraceConfig,
-  SyncPolicy,
-  WorkspaceProfile,
-  WorkspaceRootConfig,
-} from './core/types.js';
+import type { DaytraceConfig, SyncPolicy, WorkspaceProfile, WorkspaceRootConfig } from './core/types.js';
 import { DaytraceStore } from './store/db.js';
 
 export interface CliIo {
@@ -28,9 +28,6 @@ const DEFAULT_IO: CliIo = {
 };
 
 const PLANNED_COMMANDS: Record<string, string> = {
-  init: 'Phase 4',
-  doctor: 'Phase 4',
-  sync: 'Phase 4',
   capture: 'Phase 5',
   recent: 'Phase 5',
   recall: 'Phase 5',
@@ -42,7 +39,7 @@ const PLANNED_COMMANDS: Record<string, string> = {
   schedule: 'Phase 5',
 };
 
-const ALL_COMMANDS = ['scan', ...Object.keys(PLANNED_COMMANDS)];
+const ALL_COMMANDS = ['scan', 'init', 'doctor', 'sync', ...Object.keys(PLANNED_COMMANDS)];
 
 export function readPackageVersion(): string {
   let dir = path.dirname(fileURLToPath(import.meta.url));
@@ -79,14 +76,16 @@ export function formatHelp(version: string): string {
     '  scan [--root <dir>] [--profile personal|work] [--policy full|summary-only|local-only] [--gh-pr] [--no-agents]',
     '                      Incrementally scan Git repos, deleted branches, docatlas docs, and 3-agent logs',
     '',
+    '  init [--root <dir>] [--profile personal|work] [--policy full|summary-only|local-only] [--create-private]',
+    '  doctor              Check gh auth, store repo access, agent logs, and outbox',
+    '  sync                Sync local events & catalog with <user>/daytrace-store',
+    '  show <id> --transcript  Read a session or the latest session in a workstream',
+    '',
     'Planned commands (v0.1 roadmap):',
-    '  init                Register workspaces and connect <user>/daytrace-store (Phase 4)',
-    '  doctor              Check gh auth, store repo access, agent logs, and outbox (Phase 4)',
-    '  sync                Sync local events & catalog with <user>/daytrace-store (Phase 4)',
     '  capture             One-shot scan + distill + sync for cloud/manual checkpoints (Phase 5)',
     '  recent              List recent active/merged workstreams (Phase 5)',
     '  recall "<query>"    Find repo, branch state, docs, and context from vague query (Phase 5)',
-    '  show <id>           Inspect workstream timeline (--transcript for lazy fetch) (Phase 5)',
+    '  show <id>           Inspect workstream timeline (Phase 5)',
     '  checkpoint "<note>" Record explicit decision or handoff note (Phase 5)',
     '  brief               Summarize active workstreams & open items (Phase 5)',
     '  report              Generate standup / weekly / retro summary (Phase 5)',
@@ -174,12 +173,7 @@ async function handleScanCommand(argv: readonly string[], jsonMode: boolean, io:
 
   for (const r of roots) {
     if (!fs.existsSync(path.resolve(r))) {
-      return emitError(
-        io,
-        jsonMode,
-        'invalid_path',
-        `Workspace root does not exist: ${path.resolve(r)}`,
-      );
+      return emitError(io, jsonMode, 'invalid_path', `Workspace root does not exist: ${path.resolve(r)}`);
     }
   }
 
@@ -260,13 +254,118 @@ async function handleScanCommand(argv: readonly string[], jsonMode: boolean, io:
         );
       }
       if (agents) {
-        for (const failure of agents.failures) io.stderr(`Scan warning for ${failure.file}: ${failure.reason}\n`);
+        for (const failure of agents.failures)
+          io.stderr(`Scan warning for ${failure.file}: ${failure.reason}\n`);
         io.stdout(
           `Agent logs: ${agents.files_checked} file(s) checked, ${agents.sessions_updated} session(s) updated (+${agents.events_inserted} events, ${agents.wmux_enriched} wmux-enriched)\n`,
         );
       }
     }
     return 0;
+  } finally {
+    store.close();
+  }
+}
+
+function handleRemote(command: string, args: readonly string[], json: boolean, io: CliIo) {
+  const paths = resolveDaytracePaths();
+  const existing: Partial<DaytraceConfig> = fs.existsSync(paths.configPath)
+    ? JSON.parse(fs.readFileSync(paths.configPath, 'utf8'))
+    : {};
+  const remote = new Remote();
+  const print = (result: object) => {
+    io.stdout(JSON.stringify({ ok: true, ...result }, null, json ? undefined : 2) + '\n');
+    return 0;
+  };
+  if (command === 'init') {
+    const roots = parseFlagValues(args, '--root');
+    const profile = parseFlagValues(args, '--profile');
+    const policy = parseFlagValues(args, '--policy');
+    const error = roots.error || profile.error || policy.error;
+    if (error) throw new Error(error);
+    const p = profile.values[0];
+    const mode = policy.values[0];
+    if (p !== undefined && p !== 'personal' && p !== 'work') throw new Error('Invalid --profile');
+    if (mode !== undefined && mode !== 'full' && mode !== 'local-only' && mode !== 'summary-only')
+      throw new Error('Invalid --policy');
+    const rootsByPath = new Map(existing.workspaces?.map((w) => [w.path, w]));
+    const targets = roots.values.length ? roots.values : [process.cwd()];
+    for (const root of targets) {
+      const dir = path.resolve(root);
+      if (!fs.statSync(dir).isDirectory()) throw new Error('Invalid directory: ' + dir);
+      const old = rootsByPath.get(dir);
+      rootsByPath.set(dir, {
+        path: dir,
+        profile: p || old?.profile || 'personal',
+        policy: mode || (p && p !== old?.profile ? undefined : old?.policy),
+      });
+    }
+    const machine_id = resolveOrCreateMachineId(paths);
+    const config = { ...existing, schema_version: 1, machine_id, workspaces: [...rootsByPath.values()] };
+    fs.mkdirSync(paths.homeDir, { recursive: true });
+    const save = () => {
+      const temp = paths.configPath + '.' + process.pid;
+      fs.writeFileSync(temp, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+      fs.renameSync(temp, paths.configPath);
+    };
+    save();
+    try {
+      const info = remote.connect(existing.store_repo, args.includes('--create-private'));
+      config.store_repo = info.repo;
+      save();
+      return print({ ...info, workspaces: config.workspaces });
+    } catch (err) {
+      throw new Error('Workspace saved locally. ' + (remote.repo || 'gh') + ': ' + String(err));
+    }
+  }
+  const store = new DaytraceStore(paths.dbPath);
+  try {
+    if (command === 'doctor') {
+      const logs = [
+        defaultClaudeRoot(),
+        path.join(defaultCodexHome(), 'sessions'),
+        ...defaultAntigravityRoots(),
+      ].map((dir) => ({ path: dir, exists: fs.existsSync(dir) }));
+      const diagnostics = { logs, outbox: store.listOutbox().length };
+      try {
+        const info = remote.connect(existing.store_repo);
+        if (info.permissions?.push === false) throw new Error('No push permission');
+        return print({ ...info, ...diagnostics });
+      } catch (err) {
+        return emitError(
+          io,
+          json,
+          'remote_unavailable',
+          (remote.repo || existing.store_repo || 'gh') +
+            ': ' +
+            String(err) +
+            ' ' +
+            (json ? '' : JSON.stringify(diagnostics)),
+          diagnostics,
+        );
+      }
+    }
+    if (command === 'sync') {
+      return print(
+        sync(
+          store,
+          resolveOrCreateMachineId(paths),
+          paths.transcriptCacheDir,
+          existing.store_repo,
+          remote,
+          new Date(),
+          existing.workspaces,
+        ),
+      );
+    }
+    const id = args.find((a) => !a.startsWith('-'));
+    if (!id) throw new Error('Usage: daytrace show <id> --transcript');
+    return print({
+      transcript: showTranscript(store, paths.transcriptCacheDir, id, () => {
+        remote.connect(existing.store_repo);
+        return remote;
+      }),
+    });
   } finally {
     store.close();
   }
@@ -287,12 +386,7 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
       return 0;
     }
 
-    if (
-      argv.length === 0 ||
-      argv.includes('--help') ||
-      argv.includes('-h') ||
-      firstPositional === 'help'
-    ) {
+    if (argv.length === 0 || argv.includes('--help') || argv.includes('-h') || firstPositional === 'help') {
       if (jsonMode) {
         io.stdout(
           JSON.stringify({
@@ -310,6 +404,13 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     if (firstPositional === 'scan') {
       const cmdIdx = argv.indexOf('scan');
       return await handleScanCommand(argv.slice(cmdIdx + 1), jsonMode, io);
+    }
+
+    if (
+      ['init', 'doctor', 'sync'].includes(firstPositional) ||
+      (firstPositional === 'show' && argv.includes('--transcript'))
+    ) {
+      return handleRemote(firstPositional, argv.slice(argv.indexOf(firstPositional) + 1), jsonMode, io);
     }
 
     const plannedPhase = PLANNED_COMMANDS[firstPositional];

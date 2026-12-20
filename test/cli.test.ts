@@ -72,3 +72,32 @@ describe('cli', () => {
     assert.equal(parsed.version, readPackageVersion());
   });
 });
+
+import fs from 'node:fs';
+import os from 'node:os';
+
+it('registers roots, diagnoses access and syncs via a fake gh executable', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-cli-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  fs.writeFileSync(
+    path.join(dir, 'gh'),
+    `#!/bin/sh
+case "$2" in
+  user) echo demo ;;
+  repos/demo/daytrace-store) echo '{"private":true,"permissions":{"push":true}}' ;;
+  *) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  const run = (...args: string[]) =>
+    JSON.parse(
+      execFileSync(process.execPath, [path.resolve('bin/daytrace.js'), ...args, '--json'], {
+        encoding: 'utf8',
+        env: { ...process.env, DAYTRACE_HOME: dir, PATH: dir + path.delimiter + process.env.PATH },
+      }),
+    );
+  assert.equal(run('init', '--root', dir, '--profile', 'work').workspaces[0].profile, 'work');
+  assert.equal(run('doctor').repo, 'demo/daytrace-store');
+  assert.equal(run('sync').writes, 0);
+});

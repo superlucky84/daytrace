@@ -1,7 +1,7 @@
 # daytrace — 구현 계획
 
-- 상태: Phase 3 구현 완료 (Phase 4 구현 준비 완료)
-- 갱신일: 2026-12-19
+- 상태: Phase 4 구현 완료 (리뷰 대기)
+- 갱신일: 2026-12-20
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
 ## 실행 원칙
@@ -125,19 +125,34 @@ Files:
 - `src/index.ts` (modified)
 - `test/agents-collector.test.ts` (added)
 
-## Phase 4 — `gh` Private Repo 원격 동기화, 클라우드 Outbox 및 Cold Archive Lazy Fetch: planned
+## Phase 4 — `gh` Private Repo 원격 동기화, 클라우드 Outbox 및 Cold Archive Lazy Fetch: done
 
 Refs: RQ-07, RQ-08, RQ-09, RQ-10, RQ-13, RQ-15, DC-03, DC-04, DC-05, DC-11, DC-12, DC-14, M-02, M-07, M-08, M-09, M-10
 
 - **진입 조건**: Phase 3 종료 (`DC-11`·`DC-12`·`DC-14` 확정 완료).
 - **구현 체크리스트**:
-  - [ ] `gh` 로그인 계정 자동 확인, `<user>/daytrace-store` 자동 발견, `daytrace init`(사용자 명시적 동의 후 `gh repo create --private`) 및 `daytrace doctor` 진단을 구현한다.
-  - [ ] 로컬·클라우드 공통 `gh api`(`--input -` 표준입력, 1MB 초과 시 Git Blobs API 폴백) 기반 `events/<machine>/<YYYY-MM>.jsonl` 및 `workstreams.json` SHA 낙관적 잠금(409/422 멱등 병합 재시도) 동기화를 구현한다.
-  - [ ] 보안 프로필(`full` / `summary-only` / `local-only`)에 따라 원격 전송 대상을 필터링하고, 클라우드 환경에서는 Tier 2 `.json.gz`를 기본 업로드하도록 구현한다.
-  - [ ] `daytrace show <id> --transcript` 실행 시 해당 세션의 Tier 2 `.json.gz` 단건만 원격에서 내려받는 Lazy Fetch 및 로컬 캐시를 구현한다.
-  - [ ] `gh` 권한 차단(401/403/404)·네트워크 단절 시 명확한 경고 출력, 로컬 Outbox 보류, 권한 복구 후 `daytrace sync` 멱등 재전송을 구현한다.
+  - [x] `gh` 로그인 계정 자동 확인, `<user>/daytrace-store` 자동 발견, `daytrace init`(사용자 명시적 동의 후 `gh repo create --private`) 및 `daytrace doctor` 진단을 구현한다.
+  - [x] 로컬·클라우드 공통 `gh api`(`--input -` 표준입력, 1MB 초과 시 Git Blobs API 폴백) 기반 `events/<machine>/<YYYY-MM>.jsonl` 및 `workstreams.json` SHA 낙관적 잠금(409/422 멱등 병합 재시도) 동기화를 구현한다.
+  - [x] 보안 프로필(`full` / `summary-only` / `local-only`)에 따라 원격 전송 대상을 필터링하고, 클라우드 환경에서는 Tier 2 `.json.gz`를 기본 업로드하도록 구현한다.
+  - [x] `daytrace show <id> --transcript` 실행 시 해당 세션의 Tier 2 `.json.gz` 단건만 원격에서 내려받는 Lazy Fetch 및 로컬 캐시를 구현한다.
+  - [x] `gh` 권한 차단(401/403/404)·네트워크 단절 시 명확한 경고 출력, 로컬 Outbox 보류, 권한 복구 후 `daytrace sync` 멱등 재전송을 구현한다.
 - **기준 검증**: Phase 1~3 전체 테스트 + mock `gh` 전송기 기반 push/pull·Blobs 1MB 폴백·동시 갱신 409/422 재시도·권한 차단(401/403/404/네트워크)/Outbox 복구·Lazy Fetch·프로필 유출 차단 테스트 통과.
 - **종료 기준**: 환경변수 추가 없이 `gh api` 단일 원본으로 동기화되고, 권한 차단 시 우회 없이 경고·Outbox 보류 후 정상 복구된다.
+
+Files:
+- `docs/IMPLEMENT.md` (modified)
+- `README.md` (modified)
+- `src/cli.ts` (modified)
+- `src/collectors/agents/antigravity.ts` (modified)
+- `src/collectors/agents/claude.ts` (modified)
+- `src/collectors/agents/codex.ts` (modified)
+- `src/collectors/agents/index.ts` (modified)
+- `src/index.ts` (modified)
+- `src/sync/engine.ts` (added)
+- `src/sync/gh-api.ts` (added)
+- `src/sync/outbox.ts` (added)
+- `test/cli.test.ts` (modified)
+- `test/sync.test.ts` (added)
 
 ## Phase 5 — AI 다면 파이프라인, 사용자 명령 및 글로벌 스킬·스케줄러: planned
 
@@ -186,8 +201,8 @@ Refs: RQ-01, RQ-02, RQ-03, RQ-04, RQ-05, RQ-06, RQ-07, RQ-08, RQ-09, RQ-10, RQ-1
 
 이 프로젝트의 현재 인계는 이 블록 하나다. 이전 내용은 git 이력에 남는다.
 
-- **현재 상태 (2026-12-19)**: Phase 3(에이전트 3대장 스트리밍 네이티브 로그 파서, Tier 2 `.json.gz` Distiller, 선택적 `wmux` 읽기 전용 보강 및 `daytrace scan` 통합) 구현 및 검증(11스위트 19/19 통과) 완료.
-- **완료**: v0.1 기준 문서 확정(`95313c8`), Phase 0(`45d3e99`, 리뷰 보완 `695fe34`), Phase 1(`6a7592f`), Phase 2(`d527f4b`), Phase 1~2 리뷰 수정(`66fa86b`), Phase 3 구현·검증.
-- **다음 단계**: Phase 3 리뷰 여부 확인 후 Phase 4(`gh api` Private Repo 단일 원본 동기화, `daytrace init`/`doctor`/`sync`, 클라우드 Outbox 및 Tier 2 Lazy Fetch) 구현 착수.
-- **차단 요소**: 없음.
-- **기준 커밋**: `66fa86b` (Phase 3 커밋 반영 직전 기준).
+- **현재 상태 (2026-12-20)**: Phase 3 리뷰 H-1~H-3, M-1~M-3 반영 및 Phase 4 구현 완료.
+- **검증**: Node 24.19.0에서 `npm run check` 30/30 통과, `npm pack --dry-run` 확인. 합성 데이터와 모의 gh 전송기 및 CLI 실행 파일 사용. 실제 개인 저장소 생성 및 대화 전송은 수행하지 않았다.
+- **사용법**: `init --root <dir> --profile work`로 등록한다. 비공개 저장소 생성에 동의할 때만 `--create-private`을 추가한다. `doctor`, `scan`, `sync` 순으로 실행한다. `show <id> --transcript`는 세션 ID 또는 작업 ID의 가장 최근 세션을 조회한다.
+- **다음 단계**: Phase 4 리뷰 후 Phase 5 AI 파이프라인 및 사용자 명령 구현.
+- **기준 커밋**: Phase 3 `bd23c53`, 리뷰 반영 `75a27a5`.

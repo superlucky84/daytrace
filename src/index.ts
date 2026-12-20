@@ -17,3 +17,5 @@ export * from './collectors/agents/codex.js';
 export * from './collectors/agents/antigravity.js';
 export * from './collectors/agents/index.js';
 export { runCli, readPackageVersion, formatHelp } from './cli.js';
+export * from './sync/engine.js';
+export * from './sync/gh-api.js';

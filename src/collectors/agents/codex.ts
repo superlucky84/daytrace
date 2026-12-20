@@ -209,7 +209,7 @@ export async function parseCodexLogFile(
     },
     nextCursor: streamRes.nextCursor,
     linesParsed: streamRes.linesParsed,
-      skippedMalformed: streamRes.skippedMalformed,
+    skippedMalformed: streamRes.skippedMalformed,
     wasReset: streamRes.wasReset,
   };
 }
