@@ -338,3 +338,59 @@ describe('collectors/agents (Claude, Codex, Antigravity) & optional wmux enriche
     }
   });
 });
+
+import { parseCodexLogFile } from '../src/collectors/agents/codex.js';
+import { sanitizeTranscriptFilename } from '../src/collectors/agents/distiller.js';
+
+it('resumes at EOF after skipping multiple chunks', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'large-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  const file = path.join(dir, 'log');
+  fs.writeFileSync(file, 'x'.repeat(17 * 1024 ** 2) + '\n{}\n');
+  const offsets: number[] = [];
+  const result = await streamIncrementalJsonl(file, null, (_, pos) => offsets.push(pos));
+  assert.deepEqual(offsets, [17 * 1024 ** 2 + 1]);
+  assert.equal((await streamIncrementalJsonl(file, result.nextCursor, () => assert.fail())).bytesRead, 0);
+});
+
+it('isolates rotated sessions, deduplicates replies and retries failed writes', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'retry-'));
+  const store = new DaytraceStore();
+  t.after(() => { store.close(); fs.rmSync(dir, { recursive: true }); });
+  const cache = path.join(dir, 'cache');
+  const scan = () => scanAgentLogs({ store, machineId: 'm', env: 'local', transcriptCacheDir: cache,
+    codexHome: dir, claudeRoot: dir + '/none', antigravityRoots: [], wmuxDbPath: dir + '/none' });
+  fs.mkdirSync(path.join(dir, 'sessions'));
+  const file = path.join(dir, 'sessions/rollout-x.jsonl');
+  const add = (payload: object, type = 'event_msg') =>
+    fs.appendFileSync(file, JSON.stringify({ type, payload }) + '\n');
+  add({ id: 'old', cwd: '/old' }, 'session_meta');
+  add({ type: 'user_message', message: 'old' });
+  const old = await parseCodexLogFile(file, null);
+  fs.renameSync(file, dir + '/old');
+  add({ id: 'new' }, 'session_meta');
+  add({ type: 'user_message', message: 'new' });
+  const fresh = await parseCodexLogFile(file, old.nextCursor);
+  assert.equal(fresh.delta?.cwd, undefined);
+  assert.equal(fresh.delta?.first_user_prompt, 'new');
+  fs.writeFileSync(cache, '');
+  await assert.rejects(scan);
+  assert.equal(store.getScanCursor(file), null);
+  fs.unlinkSync(cache);
+  await scan();
+  const cursor = store.getScanCursor(file);
+  add({ type: 'agent_message', message: 'done' });
+  store.db.exec("CREATE TRIGGER fail BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'failed'); END");
+  await assert.rejects(scan, /failed/);
+  assert.deepEqual(store.getScanCursor(file), cursor);
+  store.db.exec('DROP TRIGGER fail');
+  await scan();
+  add({ type: 'task_complete', last_agent_message: 'done' });
+  await scan();
+  const name = (s: string) => sanitizeTranscriptFilename('codex', s);
+  assert.equal(readDistilledTranscriptGz(path.join(cache, name('new')))?.turns.length, 2);
+  assert.notEqual(name('a/b'), name('a_b'));
+  assert.notEqual(name('x'.repeat(130)), name('x'.repeat(131)));
+  fs.appendFileSync(file, "invalid\n");
+  assert.match((await scan()).failures[0]!.reason, /malformed/);
+});

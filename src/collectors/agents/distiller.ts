@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -18,6 +19,7 @@ export interface DistilledTurn {
 
 export interface DistilledTranscript {
   schema_version: number;
+  source_end?: number;
   provider: AgentProvider;
   session_id: string;
   cwd?: string;
@@ -63,7 +65,8 @@ export function measureDroppedBytes(content: unknown): number {
 
 export function sanitizeTranscriptFilename(provider: AgentProvider, sessionId: string): string {
   const safeId = sessionId.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120) || 'unknown';
-  return `${provider}-${safeId}.json.gz`;
+  const suffix = safeId === sessionId ? '' : '-' + createHash('sha256').update(sessionId).digest('hex').slice(0, 20);
+  return `${provider}-${safeId}${suffix}.json.gz`;
 }
 
 export function mergeDistilledTranscript(

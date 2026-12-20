@@ -260,6 +260,7 @@ async function handleScanCommand(argv: readonly string[], jsonMode: boolean, io:
         );
       }
       if (agents) {
+        for (const failure of agents.failures) io.stderr(`Scan warning for ${failure.file}: ${failure.reason}\n`);
         io.stdout(
           `Agent logs: ${agents.files_checked} file(s) checked, ${agents.sessions_updated} session(s) updated (+${agents.events_inserted} events, ${agents.wmux_enriched} wmux-enriched)\n`,
         );

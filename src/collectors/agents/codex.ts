@@ -8,7 +8,7 @@ import {
   truncateAndRedact,
   type DistilledTurn,
 } from './distiller.js';
-import { streamIncrementalJsonl } from './stream.js';
+import { streamIncrementalJsonl, validCursor } from './stream.js';
 
 export function defaultCodexHome(
   env: NodeJS.ProcessEnv = process.env,
@@ -86,8 +86,9 @@ function extractPathsFromCodexArgs(rawArgs: unknown): { target?: string; files: 
 
 export async function parseCodexLogFile(
   filePath: string,
-  prevCursor: ScanCursorRecord | null,
+  original: ScanCursorRecord | null,
 ): Promise<ParseAgentFileResult> {
+  const prevCursor = validCursor(filePath, original);
   let sessionId =
     typeof prevCursor?.meta_json.session_id === 'string'
       ? prevCursor.meta_json.session_id
@@ -108,7 +109,8 @@ export async function parseCodexLogFile(
   const turns: DistilledTurn[] = [];
   const touchedFiles = new Set<string>();
 
-  const streamRes = await streamIncrementalJsonl(filePath, prevCursor, (rec) => {
+  let pendingReply = prevCursor?.meta_json.pending_reply;
+  const streamRes = await streamIncrementalJsonl(filePath, original, (rec) => {
     const ts = typeof rec.timestamp === 'string' ? rec.timestamp : undefined;
     if (ts) {
       if (!startedAt) startedAt = ts;
@@ -119,6 +121,7 @@ export async function parseCodexLogFile(
         ? (rec.payload as Record<string, unknown>)
         : {};
 
+    if (payload.type === 'user_message' || payload.type === 'task_started') pendingReply = undefined;
     if (rec.type === 'session_meta') {
       if (typeof payload.id === 'string' && payload.id.trim()) sessionId = payload.id.trim();
       if (typeof payload.cwd === 'string' && payload.cwd.trim()) cwd = payload.cwd.trim();
@@ -138,13 +141,15 @@ export async function parseCodexLogFile(
       ) {
         const clean = truncateAndRedact(payload.last_agent_message);
         lastAssistantReply = clean;
-        turns.push({ role: 'assistant', ts, text: clean });
+        if (clean !== pendingReply) turns.push({ role: 'assistant', ts, text: clean });
+        pendingReply = undefined;
       } else if (
         payload.type === 'agent_message' &&
         typeof payload.message === 'string' &&
         payload.message.trim()
       ) {
         const clean = truncateAndRedact(payload.message);
+        pendingReply = clean;
         lastAssistantReply = clean;
         turns.push({ role: 'assistant', ts, text: clean });
       }
@@ -172,6 +177,7 @@ export async function parseCodexLogFile(
 
   streamRes.nextCursor.meta_json = {
     ...streamRes.nextCursor.meta_json,
+    pending_reply: pendingReply,
     provider: 'codex',
     session_id: sessionId,
     cwd,
@@ -184,6 +190,7 @@ export async function parseCodexLogFile(
       delta: null,
       nextCursor: streamRes.nextCursor,
       linesParsed: streamRes.linesParsed,
+      skippedMalformed: streamRes.skippedMalformed,
       wasReset: streamRes.wasReset,
     };
   }
@@ -202,6 +209,7 @@ export async function parseCodexLogFile(
     },
     nextCursor: streamRes.nextCursor,
     linesParsed: streamRes.linesParsed,
+      skippedMalformed: streamRes.skippedMalformed,
     wasReset: streamRes.wasReset,
   };
 }

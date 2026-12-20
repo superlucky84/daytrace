@@ -8,7 +8,7 @@ import {
   type DistilledTurn,
   type ParsedSessionDelta,
 } from './distiller.js';
-import { streamIncrementalJsonl } from './stream.js';
+import { streamIncrementalJsonl, validCursor } from './stream.js';
 
 export function defaultClaudeRoot(
   env: NodeJS.ProcessEnv = process.env,
@@ -65,13 +65,15 @@ export interface ParseAgentFileResult {
   delta: ParsedSessionDelta | null;
   nextCursor: ScanCursorRecord;
   linesParsed: number;
+  skippedMalformed: number;
   wasReset: boolean;
 }
 
 export async function parseClaudeLogFile(
   filePath: string,
-  prevCursor: ScanCursorRecord | null,
+  original: ScanCursorRecord | null,
 ): Promise<ParseAgentFileResult> {
+  const prevCursor = validCursor(filePath, original);
   const fallbackSessionId = path.basename(filePath, '.jsonl');
   let sessionId =
     typeof prevCursor?.meta_json.session_id === 'string'
@@ -93,7 +95,7 @@ export async function parseClaudeLogFile(
   const turns: DistilledTurn[] = [];
   const touchedFiles = new Set<string>();
 
-  const streamRes = await streamIncrementalJsonl(filePath, prevCursor, (rec) => {
+  const streamRes = await streamIncrementalJsonl(filePath, original, (rec) => {
     const ts = typeof rec.timestamp === 'string' ? rec.timestamp : undefined;
     if (ts) {
       if (!startedAt) startedAt = ts;
@@ -171,6 +173,7 @@ export async function parseClaudeLogFile(
       delta: null,
       nextCursor: streamRes.nextCursor,
       linesParsed: streamRes.linesParsed,
+      skippedMalformed: streamRes.skippedMalformed,
       wasReset: streamRes.wasReset,
     };
   }
@@ -189,6 +192,7 @@ export async function parseClaudeLogFile(
     },
     nextCursor: streamRes.nextCursor,
     linesParsed: streamRes.linesParsed,
+      skippedMalformed: streamRes.skippedMalformed,
     wasReset: streamRes.wasReset,
   };
 }

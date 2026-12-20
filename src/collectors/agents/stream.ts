@@ -108,7 +108,7 @@ export async function streamIncrementalJsonl(
         }
 
         const slice = chunk.subarray(pos, nlIdx); // excludes 0x0a
-        const lineEndOffset = currentLineStartOffset + pendingBytes + slice.length + 1;
+        const lineEndOffset = startOffset + bytesRead - chunk.length + nlIdx + 1;
 
         if (droppingOversizedLine || pendingBytes + slice.length > maxLineBytes) {
           skippedOversized++;
@@ -168,4 +168,11 @@ export async function streamIncrementalJsonl(
     wasReset: rotatedOrTruncated,
     bytesRead,
   };
+}
+
+// Discard stale parser state before the first callback on a replacement file.
+export function validCursor(file: string, cursor: ScanCursorRecord | null) {
+  if (!cursor) return null;
+  const stat = fs.lstatSync(file);
+  return String(stat.ino) === cursor.inode && stat.size >= cursor.byte_offset ? cursor : null;
 }

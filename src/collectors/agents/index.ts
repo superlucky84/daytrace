@@ -60,6 +60,7 @@ export interface AgentSessionScanItem {
 }
 
 export interface AgentLogsScanResult {
+  failures: { file: string; reason: string }[];
   files_checked: number;
   sessions_updated: number;
   events_inserted: number;
@@ -176,7 +177,8 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
   const wmuxMap = loadWmuxEnrichmentMap(options.wmuxDbPath ?? defaultWmuxDbPath());
   const existingWorkstreams = store.listWorkstreams(200);
 
-  const events: DaytraceEvent[] = [];
+  const failures: AgentLogsScanResult['failures'] = [];
+  const upsertRes = { inserted: 0, skipped: 0 };
   const sessions: AgentSessionScanItem[] = [];
   let wmuxEnriched = 0;
 
@@ -185,12 +187,26 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     let parsed: ParseAgentFileResult;
     try {
       parsed = await target.parse(target.filePath, prevCursor);
-    } catch {
+      if (parsed.delta && !parsed.wasReset && prevCursor) {
+        const file = sanitizeTranscriptFilename(target.provider, parsed.delta.session_id);
+        const cache = readDistilledTranscriptGz(path.join(transcriptCacheDir, file));
+        // A crash after rename but before SQLite commit leaves the cache ahead.
+        if (!cache || (cache.source_end ?? 0) > prevCursor.byte_offset) {
+          parsed = await target.parse(target.filePath, null);
+          parsed.wasReset = true;
+        }
+      }
+    } catch (err) {
+      failures.push({ file: target.filePath, reason: redactText(String(err)) });
       continue;
     }
-
-    store.setScanCursor(parsed.nextCursor);
-    if (!parsed.delta) continue;
+    if (parsed.skippedMalformed) {
+      failures.push({ file: target.filePath, reason: `${parsed.skippedMalformed} malformed JSONL record(s)` });
+    }
+    if (!parsed.delta) {
+      store.setScanCursor(parsed.nextCursor);
+      continue;
+    }
 
     const delta = parsed.delta;
     const repoId = resolveSessionRepoId(delta.cwd, delta.touched_files, machinePaths);
@@ -202,12 +218,13 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
 
     const fileName = sanitizeTranscriptFilename(delta.provider, delta.session_id);
     const existingPath = path.join(transcriptCacheDir, fileName);
-    const existingTranscript = parsed.wasReset ? null : readDistilledTranscriptGz(existingPath);
+    const existingTranscript = parsed.wasReset || !prevCursor ? null : readDistilledTranscriptGz(existingPath);
 
     const mergedTranscript = mergeDistilledTranscript(existingTranscript, delta, {
       repo_id: repoId,
       wmux_tower: wmuxInfo?.tower_name,
     });
+    mergedTranscript.source_end = parsed.nextCursor.byte_offset;
     const written = writeDistilledTranscriptGz(transcriptCacheDir, mergedTranscript);
 
     const summaryBase =
@@ -217,6 +234,7 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     const summaryText = redactText(summaryBase.slice(0, 240));
     const updatedMs = Date.parse(delta.updated_at) || nowMs;
 
+    const events: DaytraceEvent[] = [];
     events.push(
       withEventId({
         machine_id: machineId,
@@ -246,7 +264,7 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
       (ws) => repoId !== 'unmapped:local' && ws.repos.includes(repoId),
     );
     const wsId = workstreamIdForSession(repoId, delta.session_id, matchingWs?.workstream_id);
-    const upsertedWs = store.upsertWorkstream({
+    const incoming: import("../../core/types.js").Workstream = {
       workstream_id: wsId,
       title: matchingWs?.title ?? `${delta.provider} — ${repoId.split('/').pop() ?? delta.session_id}`,
       status: matchingWs?.status ?? 'active',
@@ -269,7 +287,20 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
         },
       ],
       last_activity_at: updatedMs,
-    });
+    };
+    store.db.exec('BEGIN IMMEDIATE');
+    let upsertedWs;
+    try {
+      upsertedWs = store.upsertWorkstream(incoming);
+      const result = store.upsertEvents(events);
+      store.setScanCursor(parsed.nextCursor);
+      store.db.exec('COMMIT');
+      upsertRes.inserted += result.inserted;
+      upsertRes.skipped += result.skipped;
+    } catch (err) {
+      store.db.exec('ROLLBACK');
+      throw err;
+    }
     if (!matchingWs) {
       existingWorkstreams.unshift(upsertedWs);
     }
@@ -286,8 +317,8 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     });
   }
 
-  const upsertRes = store.upsertEvents(events);
   return {
+    failures,
     files_checked: allTargets.length,
     sessions_updated: sessions.length,
     events_inserted: upsertRes.inserted,

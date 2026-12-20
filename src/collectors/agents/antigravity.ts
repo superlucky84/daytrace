@@ -8,7 +8,7 @@ import {
   truncateAndRedact,
   type DistilledTurn,
 } from './distiller.js';
-import { streamIncrementalJsonl } from './stream.js';
+import { streamIncrementalJsonl, validCursor } from './stream.js';
 
 /**
  * Returns default Antigravity app data roots covering both local CLI (`~/.gemini/antigravity-cli`)
@@ -91,8 +91,9 @@ export function inferAntigravityConversationId(filePath: string): string {
 
 export async function parseAntigravityLogFile(
   filePath: string,
-  prevCursor: ScanCursorRecord | null,
+  original: ScanCursorRecord | null,
 ): Promise<ParseAgentFileResult> {
+  const prevCursor = validCursor(filePath, original);
   const sessionId =
     typeof prevCursor?.meta_json.session_id === 'string'
       ? prevCursor.meta_json.session_id
@@ -113,7 +114,7 @@ export async function parseAntigravityLogFile(
   const turns: DistilledTurn[] = [];
   const touchedFiles = new Set<string>();
 
-  const streamRes = await streamIncrementalJsonl(filePath, prevCursor, (rec) => {
+  const streamRes = await streamIncrementalJsonl(filePath, original, (rec) => {
     const ts = typeof rec.timestamp === 'string' ? rec.timestamp : undefined;
     if (ts) {
       if (!startedAt) startedAt = ts;
@@ -195,6 +196,7 @@ export async function parseAntigravityLogFile(
       delta: null,
       nextCursor: streamRes.nextCursor,
       linesParsed: streamRes.linesParsed,
+      skippedMalformed: streamRes.skippedMalformed,
       wasReset: streamRes.wasReset,
     };
   }
@@ -213,6 +215,7 @@ export async function parseAntigravityLogFile(
     },
     nextCursor: streamRes.nextCursor,
     linesParsed: streamRes.linesParsed,
+      skippedMalformed: streamRes.skippedMalformed,
     wasReset: streamRes.wasReset,
   };
 }

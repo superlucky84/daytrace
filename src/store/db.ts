@@ -156,7 +156,7 @@ export class DaytraceStore {
 
     let inserted = 0;
     let skipped = 0;
-    this.db.exec('BEGIN IMMEDIATE');
+    this.db.exec('SAVEPOINT write_item');
     try {
       for (const ev of events) {
         const res = stmt.run(
@@ -174,9 +174,9 @@ export class DaytraceStore {
         if (Number(res.changes) > 0) inserted++;
         else skipped++;
       }
-      this.db.exec('COMMIT');
+      this.db.exec('RELEASE write_item');
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      this.db.exec('ROLLBACK TO write_item; RELEASE write_item');
       throw err;
     }
 
@@ -245,13 +245,13 @@ export class DaytraceStore {
   }
 
   upsertWorkstream(incoming: Workstream): Workstream {
-    this.db.exec('BEGIN IMMEDIATE');
+    this.db.exec('SAVEPOINT write_item');
     try {
       const existing = this.getWorkstream(incoming.workstream_id);
       const merged = existing ? mergeWorkstream(existing, incoming) : incoming;
       const mergedJson = JSON.stringify(merged);
       if (existing && JSON.stringify(existing) === mergedJson) {
-        this.db.exec('COMMIT');
+        this.db.exec('RELEASE write_item');
         return merged;
       }
 
@@ -307,10 +307,10 @@ export class DaytraceStore {
           idx.docsText,
         );
 
-      this.db.exec('COMMIT');
+      this.db.exec('RELEASE write_item');
       return merged;
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      this.db.exec('ROLLBACK TO write_item; RELEASE write_item');
       throw err;
     }
   }
