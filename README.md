@@ -3,22 +3,18 @@ Personal cross-repo working memory for developers and AI coding agents — track
 
 ## Install a GitHub release
 
-Use Node.js 24 LTS with npm and the GitHub CLI. Node.js 22.13+ also enables the built-in SQLite module by default. Download the prebuilt package and its checksum from [v0.1.0](https://github.com/superlucky84/daytrace/releases/tag/v0.1.0).
+Use Node.js 24 LTS, npm, Git and an authenticated GitHub CLI. Node.js 22.13+ also enables the built-in SQLite module by default. Upgrade all clients before enabling automatic maintenance. Use a private store you control and replace OWNER and LOGIN below.
 
 ```sh
-gh release download v0.1.0 -R superlucky84/daytrace -p daytrace-0.1.0.tgz -p SHA256SUMS
-shasum -a 256 -c SHA256SUMS
-npm install --offline --ignore-scripts --global --prefix "$HOME/.local" ./daytrace-0.1.0.tgz
+git clone --depth 1 --branch v0.1.0 https://github.com/superlucky84/daytrace.git daytrace-v0.1.0
+cd daytrace-v0.1.0
+bash scripts/bootstrap.sh --store OWNER/daytrace-store --store-account LOGIN --offline
 export PATH="$HOME/.local/bin:$PATH"
 daytrace --version
-```
-
-Use a private store you control. Upgrade every client before installing the new maintenance-enabled skills. Replace OWNER and LOGIN with your store owner and GitHub login.
-
-```sh
-daytrace bootstrap --store OWNER/daytrace-store --store-account LOGIN
 daytrace doctor
 ```
+
+The build downloads npm dependencies. The offline flag skips GitHub access during setup. Run `daytrace bootstrap` after authentication to pull existing context.
 
 ## Sync with a private GitHub store
 
