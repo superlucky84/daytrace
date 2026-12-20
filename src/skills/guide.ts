@@ -26,19 +26,19 @@ export function agentGuide(version: string) {
     {
       title: 'Save an approved checkpoint',
       guidance:
-        'Work from the intended repository. Skip collection and upload for unapproved or confidential work. Respect existing restrictions. New roots default to personal/full. For approved work metadata use --profile work on the scan and capture commands. Record a brief handoff even when cloud session logs are unavailable.',
+        'Work from the intended repository. Skip collection and upload for unapproved or confidential work. Respect existing restrictions. New roots default to personal/full. Record a brief handoff even when cloud session logs are unavailable.',
       commands: [cli + ' scan --no-agents --json', cli + ' checkpoint "approved handoff" --json'],
     },
     {
       title: 'Finish before the VM closes',
       guidance:
-        'Claude Code hooks installed by setup or cloud-init already capture every registered root in the background after each answer; doctor lists them under hooks. Without hooks (Codex, Antigravity, or hooks missing) choose ONE capture command. Use the first for approved metadata without sessions. Use the second only with session export and maintenance approval. Capture covers every registered root, so moving between repositories is fine. When a peer checkout lies outside the registered roots, add --related-root DIR for each approved personal/full peer actually used, on capture --root . (also works with --no-agents). Never guess paths or bypass restrictions. Capture already syncs.',
+        'Claude Code hooks installed by setup or cloud-init already capture every registered root in the background after each answer; doctor lists them under hooks. Without hooks (Codex, Antigravity, or hooks missing) choose ONE capture command. Use the first for approved metadata without sessions. Use the second only with session export and maintenance approval. Capture covers every registered root, so moving between repositories is fine. Edits to dotfiles, tool settings, system paths or temp files never block upload. In a cloud session capture also adds any other checkout the session worked in. On a local computer a session that touches an unregistered project checkout stays local: with user approval re-run setup with --personal DIR for its parent folder, or for one capture add --related-root DIR for each approved personal/full peer actually used, on capture --root . (also works with --no-agents). Never guess paths or bypass restrictions. Capture already syncs.',
       commands: [cli + ' capture --no-agents --json', cli + ' capture --maintenance --json'],
     },
     {
       title: 'Handle errors',
       guidance:
-        'Check exit status, ok, sync.outbox and maintenance errors. Report pending work before losing the disk. On auth failure keep local data, restore access to the same store and retry the scoped capture. Never create a store, publish skills or override unmanaged files without authorization.',
+        'Check exit status, ok, sync.outbox and maintenance errors. Report pending work before losing the disk. On auth failure keep local data, restore access to the same store and retry the scoped capture. If gh is not installed or not logged in, local setup is still complete: show the user the printed fix (install gh, then gh auth login as LOGIN) and never sign in or switch accounts yourself; the next automatic capture uploads. A cloud session gets GitHub access from its environment without gh auth login; a denied store there means it is missing from the repository list of the environment. Never create a store, publish skills or override unmanaged files without authorization.',
       commands: [cli + ' doctor --json'],
     },
   ];

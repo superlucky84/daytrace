@@ -389,3 +389,17 @@ it('explains missing or logged-out GitHub CLI and uploads on the next automatic 
     .join('');
   assert.ok(text.includes('github.com/demo/alpha'));
 });
+
+it('keeps agent help and installed skills in step with setup, adoption and GitHub login guidance', (t) => {
+  const w = world(t);
+  const guide = w.run(['agents', 'help', '--json']);
+  const text = guide.steps.map((s: { guidance: string; commands: string[] }) => s.guidance + '\n' + s.commands.join('\n')).join('\n');
+  for (const needle of [' setup --store OWNER/REPO --store-account LOGIN --personal DIR', ' cloud-init --store', 'gh auth login', 'adds any other checkout', 'never block upload'])
+    assert.ok(text.includes(needle), needle);
+  assert.ok(!text.includes('--profile work'));
+  w.run(['setup', '--store', 'personal/memory', '--store-account', 'personal', '--personal', w.home, '--offline', '--no-schedule', '--no-hooks']);
+  const skill = fs.readFileSync(path.join(w.home, '.claude', 'skills', 'daytrace', 'SKILL.md'), 'utf8');
+  assert.match(skill, /setup --store personal\/memory --store-account personal --personal DIR/);
+  assert.match(skill, /gh auth login as personal/);
+  assert.match(skill, /adds other checkouts the session worked in/);
+});
