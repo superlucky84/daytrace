@@ -1,3 +1,4 @@
+import { compact, stats, retain, dailyMaintenance } from './retention.js';
 import { provider, type Model } from './ai/provider.js';
 import { summarize } from './ai/pipeline.js';
 import { query } from './ai/commands.js';
@@ -33,6 +34,7 @@ const DEFAULT_IO: CliIo = {
 };
 
 const MEMORY = ['recent', 'recall', 'show', 'checkpoint', 'brief', 'report'];
+const MAINTENANCE = ['stats', 'gc', 'archive', 'compact'];
 const ALL_COMMANDS = [
   'scan',
   'init',
@@ -42,6 +44,7 @@ const ALL_COMMANDS = [
   'bootstrap',
   'capture',
   'schedule',
+  ...MAINTENANCE,
   ...MEMORY,
 ];
 
@@ -94,7 +97,11 @@ export function formatHelp(version: string): string {
     '  checkpoint "<note>" Record explicit decision or handoff note',
     '  brief               Summarize active workstreams & open items',
     '  report [--since 7d] [--format standup|weekly|retro]',
-    '  schedule install [--interval 10m] | uninstall  Manage macOS launchd capture',
+    '  stats               Local storage usage and event growth',
+    '  gc [--dry-run]      Evict verified local copies after 90 days',
+    '  archive [--dry-run] Move remote transcripts to yearly archives after two years',
+    '  compact             Rebuild local search and vacuum SQLite',
+    '  schedule install [--interval 10m] [--maintenance] | uninstall  Manage macOS launchd capture',
     '',
     '  --fast              Skip AI and automatic remote refresh',
     'Global flags:',
@@ -268,6 +275,7 @@ async function handleScanCommand(
       : await scanAgentLogs({
           store,
           model,
+          queueSummaries: !!cfg.ai_provider,
           allowedRepos: scope,
           transcriptCacheDir: paths.transcriptCacheDir,
           machineId,
@@ -293,10 +301,16 @@ async function handleScanCommand(
           skipAgents,
         )
       : undefined;
+    const maintenance =
+      result && argv.includes('--scheduled') && argv.includes('--maintenance')
+        ? dailyMaintenance(store, paths.transcriptCacheDir, destination(cfg).remote, result.repo)
+        : undefined;
+    if (maintenance && !jsonMode) io.stdout(JSON.stringify(maintenance) + '\n');
     if (jsonMode) {
       io.stdout(
         JSON.stringify({
           ok: true,
+          maintenance,
           command: capture ? 'capture' : 'scan',
           ai: { ...ai, fallbacks: [...reasons] },
           sync: result,
@@ -398,7 +412,12 @@ function handleRemote(command: string, args: readonly string[], json: boolean, i
   if (command === 'schedule') {
     const interval = parseFlagValues(args, '--interval');
     if (interval.error) throw new Error(interval.error);
-    const result = schedule(args[0] ?? '', !!existing.workspaces?.length, interval.values[0]);
+    const result = schedule(
+      args[0] ?? '',
+      !!existing.workspaces?.length,
+      interval.values[0],
+      args.includes('--maintenance'),
+    );
     if (json) return print(result);
     io.stdout('launchd ' + result.action + ' · ' + result.file + '\n');
     return 0;
@@ -486,6 +505,18 @@ function handleRemote(command: string, args: readonly string[], json: boolean, i
   }
   const store = new DaytraceStore(paths.dbPath);
   try {
+    if (command === 'stats') return print(stats(store, paths));
+    if (command === 'compact') {
+      const before = stats(store, paths);
+      compact(store);
+      return print({ before, after: stats(store, paths) });
+    }
+    if (command === 'gc' || command === 'archive') {
+      store.applyPolicies(resolveOrCreateMachineId(paths), existing.workspaces ?? []);
+      return print(
+        retain(store, paths.transcriptCacheDir, remote, expected, command, args.includes('--dry-run')),
+      );
+    }
     if (MEMORY.includes(command) && !(command === 'show' && args.includes('--transcript'))) {
       const env = detectEnvKind();
       store.applyPolicies(resolveOrCreateMachineId(paths), existing.workspaces ?? []);
@@ -604,6 +635,15 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
       return 0;
     }
 
+    if (MAINTENANCE.includes(firstPositional)) {
+      const args = argv.filter((_, i) => i !== argv.indexOf(firstPositional));
+      const canPreview = firstPositional === 'gc' || firstPositional === 'archive';
+      if (args.some((arg) => arg !== '--json' && !(canPreview && arg === '--dry-run')))
+        throw new Error('Unexpected option for ' + firstPositional);
+      return handleRemote(firstPositional, args, jsonMode, io);
+    }
+    if (argv.includes('--maintenance') && argv.includes('--dry-run'))
+      throw new Error('Preview with archive --dry-run and gc --dry-run separately');
     if (firstPositional === 'scan' || firstPositional === 'capture') {
       const cmdIdx = argv.indexOf(firstPositional);
       return await handleScanCommand(argv.slice(cmdIdx + 1), jsonMode, io, firstPositional === 'capture');

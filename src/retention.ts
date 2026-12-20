@@ -1,0 +1,210 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { DaytracePaths } from './core/paths.js';
+import type { SessionRef } from './core/types.js';
+import type { DaytraceStore } from './store/db.js';
+import { archiveRemote, digest, resolveArchive } from './sync/archive.js';
+import type { Remote } from './sync/gh-api.js';
+
+const day = 86400000;
+function size(file: string) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  return stat?.isFile() ? stat.size : 0;
+}
+function usage(dir: string) {
+  const files = fs.existsSync(dir)
+    ? fs.readdirSync(dir, { withFileTypes: true }).filter((f) => f.isFile() && f.name.endsWith('.json.gz'))
+    : [];
+  return { files: files.length, bytes: files.reduce((n, f) => n + size(path.join(dir, f.name)), 0) };
+}
+export function stats(store: DaytraceStore, paths: DaytracePaths, now = Date.now()) {
+  const cache = usage(paths.transcriptCacheDir),
+    outbox = usage(paths.outboxDir);
+  const database_bytes = ['', '-wal', '-shm'].reduce((n, s) => n + size(paths.dbPath + s), 0);
+  const count = (sql: string, ...args: string[]) =>
+    Number(store.db.prepare('SELECT count(*) AS n FROM ' + sql).get(...args)?.n);
+  const since = (days: number) => new Date(now - days * day).toISOString();
+  return {
+    database_bytes,
+    cache,
+    outbox,
+    total_bytes: database_bytes + cache.bytes + outbox.bytes,
+    pending: count('outbox'),
+    workstreams: count('workstreams'),
+    events: count('events'),
+    events_last_30d: count('events WHERE ts>=?', since(30)),
+    events_previous_30d: count('events WHERE ts>=? AND ts<?', since(60), since(30)),
+  };
+}
+
+export function compact(store: DaytraceStore) {
+  const columns = 'workstream_id,title,summary,tags_text,repos_text,branches_text,docs_text';
+  store.db.exec('BEGIN IMMEDIATE');
+  try {
+    store.db.exec(`DELETE FROM workstreams_fts;
+ INSERT INTO workstreams_fts(${columns}) SELECT ${columns} FROM workstreams;
+ INSERT INTO workstreams_fts(workstreams_fts) VALUES('optimize'); COMMIT`);
+  } catch (error) {
+    store.db.exec('ROLLBACK');
+    throw error;
+  }
+  store.db.exec('PRAGMA optimize; VACUUM; PRAGMA wal_checkpoint(TRUNCATE)');
+}
+
+function meta(store: DaytraceStore, key: string) {
+  return store.db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value;
+}
+function put(store: DaytraceStore, key: string, value: string) {
+  store.db.prepare('INSERT OR REPLACE INTO meta VALUES (?,?)').run(key, value);
+}
+
+export function retain(
+  store: DaytraceStore,
+  cache: string,
+  remote: Remote,
+  expected: string | undefined,
+  action: 'gc' | 'archive',
+  dryRun: boolean,
+  now = Date.now(),
+  scheduled = false,
+) {
+  const cutoff = new Date(now);
+  cutoff.setUTCFullYear(cutoff.getUTCFullYear() - 2);
+  const limit = action === 'gc' ? now - 90 * day : cutoff.getTime();
+  const refs = new Map<string, SessionRef>(),
+    protectedRefs = new Set<string>();
+  for (const ws of store.listWorkstreams(-1)) {
+    const restricted = !ws.repos.length || ws.repos.some((id) => store.getRepoPolicy(id)?.policy !== 'full');
+    for (const s of ws.sessions) {
+      const ref = s.transcript_ref;
+      if (!ref || !/^transcripts\/[\w.-]+\.json\.gz$/.test(ref)) continue;
+      const previous = refs.get(ref);
+      if (
+        restricted ||
+        store.blockedSession(s.provider, s.session_id) ||
+        (s.last_seen_at ?? 0) > limit ||
+        (previous && (previous.session_id !== s.session_id || previous.provider !== s.provider))
+      )
+        protectedRefs.add(ref);
+      refs.set(ref, s);
+    }
+  }
+  const queued = store.db.prepare('SELECT 1 FROM outbox WHERE substr(id,-length(?))=? LIMIT 1');
+  const batch = store.db.prepare('SELECT 1 FROM summary_batches WHERE ref=? LIMIT 1');
+  const pending = (ref: string) =>
+    queued.get(':' + ref, ':' + ref) || batch.get(ref) || meta(store, 'summary:' + ref) !== undefined;
+  const recent = (ref: string) => Number(meta(store, 'viewed:' + ref) ?? 0) > limit;
+  const skipped: Record<string, number> = {};
+  const skip = (reason: string) => {
+    skipped[reason] = (skipped[reason] ?? 0) + 1;
+  };
+  let checked = 0,
+    eligible = 0,
+    changed = 0,
+    bytes = 0;
+  const cursor = 'maintenance:cursor:' + action;
+  const keys = [...refs.keys()].sort();
+  const last = scheduled ? String(meta(store, cursor) ?? '') : '';
+  const start = Math.max(
+    0,
+    keys.findIndex((k) => k > last),
+  );
+  const pinned = meta(store, 'sync_repo');
+  for (const ref of keys.slice(start).concat(keys.slice(0, start))) {
+    if (scheduled && checked >= 25) break;
+    if (protectedRefs.has(ref) || pending(ref)) {
+      skip('protected');
+      continue;
+    }
+    const session = refs.get(ref)!;
+    const file = path.join(cache, path.basename(ref));
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) {
+      skip('unsafe');
+      continue;
+    }
+    if (action === 'gc' && (!stat || stat.mtimeMs > limit || recent(ref))) {
+      skip('absent_or_recent');
+      continue;
+    }
+    const archivedKey = 'archived:' + (expected ?? pinned) + ':' + ref;
+    const revision = String(session.last_seen_at ?? 0);
+    if (scheduled && action === 'archive' && meta(store, archivedKey) === revision) {
+      skip('archived');
+      continue;
+    }
+    if (!checked) {
+      if (typeof pinned === 'string' && expected && expected.toLowerCase() !== pinned.toLowerCase())
+        throw new Error('Local database bound to ' + pinned);
+      if (!expected && typeof pinned !== 'string')
+        throw new Error('Configure a private store before maintenance');
+      remote.connect(expected ?? String(pinned));
+    }
+    checked++;
+    if (scheduled && !dryRun) put(store, cursor, ref);
+    const raw = remote.read(ref)?.data;
+    if (!raw) {
+      skip('missing');
+      continue;
+    }
+    const source = resolveArchive(remote, raw, session);
+    if (action === 'archive' && source.archived) {
+      if (!dryRun) put(store, archivedKey, revision);
+      skip('archived');
+      continue;
+    }
+    if (Date.parse(source.value.updated_at) > limit) {
+      skip('recent');
+      continue;
+    }
+    if (stat && !fs.readFileSync(file).equals(source.data)) {
+      skip('different');
+      continue;
+    }
+    if (pending(ref)) {
+      skip('protected');
+      continue;
+    }
+    eligible++;
+    bytes += source.data.length;
+    if (dryRun) continue;
+    if (action === 'archive') {
+      if (!archiveRemote(remote, ref, session, raw)) {
+        skip('conflict');
+        continue;
+      }
+      put(store, archivedKey, revision);
+    } else {
+      const current = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (
+        !current?.isFile() ||
+        current.ino !== stat?.ino ||
+        current.mtimeMs !== stat.mtimeMs ||
+        recent(ref)
+      ) {
+        skip('conflict');
+        continue;
+      }
+      put(store, 'sent:' + remote.repo + ':' + ref, digest(source.data));
+      fs.unlinkSync(file);
+    }
+    changed++;
+  }
+  return { action, dry_run: dryRun, checked, eligible, bytes, changed, skipped };
+}
+
+export function dailyMaintenance(
+  store: DaytraceStore,
+  cache: string,
+  remote: Remote,
+  expected?: string,
+  now = Date.now(),
+) {
+  const key = 'maintenance:last';
+  if (Number(meta(store, key) ?? 0) > now - day) return;
+  const results = (['archive', 'gc'] as const).map((action) =>
+    retain(store, cache, remote, expected, action, false, now, true),
+  );
+  put(store, key, String(now));
+  return results;
+}

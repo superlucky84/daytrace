@@ -1,6 +1,6 @@
 # daytrace — 구현 계획
 
-- 상태: Phase 6 자동 검증 완료
+- 상태: Phase 8 장기 보존 자동 검증 완료, Phase 7 실환경 검증 예정
 - 갱신일: 2026-12-20
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -246,11 +246,22 @@ Refs: RQ-01, RQ-02, RQ-03, RQ-04, RQ-05, RQ-06, RQ-07, RQ-08, RQ-09, RQ-10, RQ-1
 - **기준 검증**: 전체 자동 테스트 스위트(단위 + Hardening + 종단 통합) 및 `npm pack` 클린 설치 테스트 통과.
 - **종료 기준**: 모든 자동 통합 검증이 통과하고, 릴리스 전 수동 검증(`M-01`~`M-14`) 수행 준비가 완료된다.
 
+## Phase 8 — 장기 보존 및 정리
+
+Phase 6 이후 사용자 요청에 따라 Phase 7 실환경 검증에 앞서 구현했다. RQ-10을 기준으로 한다.
+
+- [x] 통계, 90일 캐시 정리, 2년 경과 대화의 연도별 보관, FTS5 재구축 및 SQLite 정리
+- [x] 미리보기와 선택적 일일 실행, 정책·대기열·무결성 검증
+- [x] 모의 비공개 저장소로 두 기기 간 복원, 손상, 충돌, 재실행과 미리보기 검증
+
+Files:
+- `src/retention.ts`, `src/sync/archive.ts` (new)
+- `src/cli.ts`, `src/sync/engine.ts`, `src/skills/schedule.ts`, `src/collectors/agents/index.ts` (modified)
+- `test/cli.test.ts`, `test/sync.test.ts` (modified)
+- `README.md`, `docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/IMPLEMENT.md`, `docs/MANUAL_TEST_CHECKLIST.md` (modified)
+
 ## 현재 인계
 
-이 프로젝트의 현재 인계는 이 블록 하나다. 이전 내용은 git 이력에 남는다.
-
-- **현재 상태 (2026-12-20)**: Phase 5 리뷰 수정 및 Phase 6 성능·보안·복구 검증 완료.
-- **검증**: 자동 테스트 55개와 합성 로그 벤치마크 통과. 실제 macOS 주기 실행, 외부 AI CLI 인증과 에이전트 종료 시점의 동작은 별도 검증 대상이다.
-- **다음 단계**: Phase 7 멀티 머신 통합 검증 및 패키징.
-- **기준 커밋**: Phase 4.1 `606f8d3`, Phase 5 `e9cd636`, 리뷰 수정 `8579a0a`.
+- Phase 6 `c0b358b` 기준으로 Phase 8 구현과 자동 검증을 마쳤다. Node 24에서 `npm run check` 60개 테스트 통과.
+- 다음 단계는 Phase 7 실환경 통합 검증이다. 실제 macOS 주기 실행과 외부 AI 인증, 별도 비공개 저장소를 사용한 복원은 수동 검증 대상으로 남는다.
+- 운영 저장소에서 보관을 시작하기 전에 모든 기기의 CLI를 업데이트한다.

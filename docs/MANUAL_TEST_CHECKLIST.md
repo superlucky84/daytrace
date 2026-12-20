@@ -96,3 +96,12 @@
 - **사전 조건**: 최근 7일간 2개 이상 저장소의 작업 기록이 누적된 상태.
 - **절차**: `daytrace brief` 및 `daytrace report --since 7d --format standup` / `--format weekly`를 실행한다.
 - **합격 기준**: 진행 중 작업, 미완료 항목, 완료·머지된 작업이 저장소별로 읽기 쉽게 구분되어 출력된다.
+
+## Phase 8 장기 보존 실환경 점검
+
+별도 DAYTRACE_HOME과 테스트용 비공개 저장소에서 모든 클라이언트를 업데이트한 뒤 진행한다.
+
+- [ ] 2년 이상 지난 합성 세션을 동기화하고 `stats`, `archive --dry-run`, `gc --dry-run`으로 대상을 확인한다. 원격 커밋과 캐시 파일이 그대로인지 확인한다.
+- [ ] `archive`와 `gc` 실행 후 다른 기기에서 같은 ID로 `show ID --transcript`를 실행한다. 복원 후 오프라인 조회를 반복한다.
+- [ ] 미전송·요약 대기·제한된 세션이 남는지 확인하고 `compact` 전후 검색 결과와 Outbox를 비교한다.
+- [ ] macOS에서 `schedule install --maintenance`로 등록 후 하루 동안 중복 실행 여부를 확인한다. 옵션 없이 재등록해 자동 정리를 끈다.

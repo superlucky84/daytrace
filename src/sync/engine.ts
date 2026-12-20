@@ -3,7 +3,7 @@ import { ArchiveOutbox } from './outbox.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { gzipSync } from 'node:zlib';
 import { parseEventsJsonl, serializeEventsJsonl, mergeEventLists } from '../core/jsonl.js';
 import { mergeWorkstream, mergeWorkstreamCatalog } from '../core/merge.js';
 import { redactUnknown } from '../core/redaction.js';
@@ -16,23 +16,12 @@ import type {
   OutboxItem,
 } from '../core/types.js';
 import type { DaytraceStore } from '../store/db.js';
-import type { DistilledTranscript } from '../collectors/agents/distiller.js';
+import { decode, resolveArchive } from './archive.js';
 import { Remote } from './gh-api.js';
 
 function archivePath(cache: string, ref: string) {
   if (!/^transcripts\/[\w.-]+\.json\.gz$/.test(ref)) throw new Error('Invalid transcript reference');
   return path.join(cache, path.basename(ref));
-}
-
-function decode(data: Buffer, session: SessionRef): DistilledTranscript {
-  const value = JSON.parse(gunzipSync(data, { maxOutputLength: 32 * 1024 ** 2 }).toString());
-  if (
-    value.session_id !== session.session_id ||
-    value.provider !== session.provider ||
-    !Array.isArray(value.turns)
-  )
-    throw new Error('Transcript identity mismatch');
-  return value;
 }
 
 export function showTranscript(store: DaytraceStore, cache: string, id: string, connect: () => Remote) {
@@ -45,10 +34,17 @@ export function showTranscript(store: DaytraceStore, cache: string, id: string, 
         .find((s) => s.session_id === id);
   if (!session?.transcript_ref) throw new Error('No transcript reference for ' + id);
   const file = archivePath(cache, session.transcript_ref);
-  if (fs.existsSync(file)) return decode(fs.readFileSync(file), session);
-  const data = connect().read(session.transcript_ref)?.data;
-  if (!data) throw new Error('Transcript unavailable (HTTP 404)');
-  const value = decode(data, session);
+  if (fs.existsSync(file)) {
+    const value = decode(fs.readFileSync(file), session);
+    store.db
+      .prepare('INSERT OR REPLACE INTO meta VALUES (?,?)')
+      .run('viewed:' + session.transcript_ref, String(Date.now()));
+    return value;
+  }
+  const remote = connect();
+  const raw = remote.read(session.transcript_ref)?.data;
+  if (!raw) throw new Error('Transcript unavailable (HTTP 404)');
+  const { data, value } = resolveArchive(remote, raw, session);
   fs.mkdirSync(cache, { recursive: true });
   const temp = file + '.' + randomUUID();
   fs.writeFileSync(temp, data, { mode: 0o600 });
@@ -269,7 +265,14 @@ export function sync(
         continue;
       }
       const changed = remote.update(file, (old) => {
-        if (old && Date.parse(decode(old, session).updated_at) > Date.parse(value.updated_at)) return;
+        if (old) {
+          const previous = resolveArchive(remote, old, session);
+          if (
+            previous.data.equals(data) ||
+            Date.parse(previous.value.updated_at) > Date.parse(value.updated_at)
+          )
+            return;
+        }
         return data;
       });
       store.db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)').run(receipt, digest);

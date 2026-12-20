@@ -45,6 +45,7 @@ export interface ScanAgentLogsOptions {
   antigravityRoots?: readonly string[];
   wmuxDbPath?: string;
   model?: Model;
+  queueSummaries?: boolean;
   allowedRepos?: Set<string>;
   nowMs?: number;
 }
@@ -329,7 +330,7 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
 
     try {
       store.upsertWorkstream(incoming);
-      if (repoPolicy === 'full' && env === 'local')
+      if (repoPolicy === 'full' && env === 'local' && (options.queueSummaries ?? !!options.model))
         queueSummary(store, wsId, written.relRef, updatedMs, delta.turns, parsed.wasReset);
       const result = store.upsertEvents(events);
       store.setScanCursor(parsed.nextCursor);

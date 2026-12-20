@@ -66,7 +66,7 @@ daytrace report --since 7d --format standup --json
 
 To opt in, run `daytrace init --root . --ai-provider codex` with your desired profile. Other choices are `claude`, `antigravity` and `none`. Install and authenticate the corresponding CLI first. Adapters use `codex exec`, `claude -p` or `agy -p` with stdin. Check compatibility with the installed version. The provider may send data to its service. Only opt in where permitted.
 
-Only workstreams with known full policies are eligible for AI. A scan queues changed distilled sessions until five minutes of inactivity. Manual capture processes pending sessions immediately. Each run attempts up to eight summaries and twelve model calls. Inputs are capped at 16,000 characters. Recall uses local search by default. To explicitly send a redacted query for AI ranking, use `recall "query" --ai-query` inside a registered full-policy repository. If any of the top twelve matches have a restricted policy, ranking stays local. Provider errors leave local results available. JSON responses report fallback reasons and `doctor` includes the most recent diagnostic without prompt content. Use `--fast` to skip AI. Cloud mode uses the agent's explicit checkpoint and local search. Use `DAYTRACE_ENV=cloud` if the VM is not detected automatically.
+Only workstreams with known full policies are eligible for AI. With an AI provider configured, a local scan queues changed distilled sessions until five minutes of inactivity. Manual capture processes pending sessions immediately. Each run attempts up to eight summaries and twelve model calls. Inputs are capped at 16,000 characters. Recall uses local search by default. To explicitly send a redacted query for AI ranking, use `recall "query" --ai-query` inside a registered full-policy repository. If any of the top twelve matches have a restricted policy, ranking stays local. Provider errors leave local results available. JSON responses report fallback reasons and `doctor` includes the most recent diagnostic without prompt content. Use `--fast` to skip AI. Cloud mode uses the agent's explicit checkpoint and local search. Use `DAYTRACE_ENV=cloud` if the VM is not detected automatically.
 
 ### Automatic collection
 
@@ -79,3 +79,23 @@ Run `daytrace skill install` after upgrading an older installation. The skills r
 Run `npm run check` from the source checkout. The suite uses synthetic repositories, isolated command-line fixtures and an in-memory GitHub transport. The recovery test deliberately terminates its own SQLite writer subprocess and reopens the database.
 
 Run `npm run bench:phase6` separately with at least 1.2 GiB of free temporary storage. It generates 10,000 events, 400 workstreams and three native JSONL logs containing synthetic tool outputs. It prints initial, unchanged and append scan timings, peak process RSS, Korean FTS latency and bounded recall input size. The benchmark deletes its fixtures on normal completion. See [Phase 6 measurements](docs/evidence/phase6/RESULTS.md).
+
+## Long-term retention
+
+Upgrade **every client** before using `archive` or enabling automatic maintenance. Older clients cannot follow the new archive pointers.
+
+```sh
+daytrace stats
+daytrace gc --dry-run
+daytrace archive --dry-run
+```
+
+`stats` reports local database, cache and Outbox sizes in bytes and compares event counts for the last two 30-day periods. Previews verify remote content and report candidate counts, compressed bytes and skip reasons. Remove `--dry-run` to apply either operation. A run can stop after partial progress on a network or integrity error. Fix the error and run it again.
+
+* `gc` evicts local transcript copies after 90 days of inactivity only when the private store has an identical copy. Use `daytrace show ID --transcript` online to restore one. Offline access to evicted conversations requires a previous restore.
+* `archive` moves distilled conversations inactive for two years into `archives/YYYY/` in the private store. A verified pointer at the original path preserves lookup by ID. Git history remains intact and remote repository size can grow.
+* `compact` rebuilds local full-text search and vacuums SQLite. Run it manually when the database is idle and temporary disk space is available.
+
+Maintenance keeps summaries, decisions, checkpoints, Git events, document locations and Outbox data indefinitely. Only known full-policy sessions qualify. Pending uploads and unfinished summaries are protected. New local summary batches are queued only with an AI provider configured.
+
+On macOS, opt in with `daytrace schedule install --interval 10m --maintenance`. After successful scheduled capture, maintenance checks up to 25 remote candidates per operation once per day. Reinstall the schedule without `--maintenance` to disable cleanup. For an external scheduler use `daytrace capture --scheduled --maintenance` with registered workspaces.

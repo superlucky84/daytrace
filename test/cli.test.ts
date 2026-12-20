@@ -94,3 +94,14 @@ esac
   assert.equal(run('doctor').repo, 'demo/daytrace-store');
   assert.equal(run('sync').writes, 0);
 });
+
+it('fails closed on mistyped maintenance previews', async () => {
+  for (const argv of [
+    ['gc', '--dryrun'],
+    ['--dryrun', 'archive'],
+    ['compact', '--dry-run'],
+    ['capture', '--scheduled', '--maintenance', '--dry-run'],
+  ]) {
+    assert.equal((await captureCli(argv)).code, 1);
+  }
+});

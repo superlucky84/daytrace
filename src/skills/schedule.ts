@@ -13,16 +13,23 @@ export function intervalSeconds(value = '10m') {
     throw new Error('Expected --interval 1m through 1440m');
   return Number(value.slice(0, -1)) * 60;
 }
-export function plist(node: string, cli: string, home: string, searchPath: string, seconds = 600) {
+export function plist(
+  node: string,
+  cli: string,
+  home: string,
+  searchPath: string,
+  seconds = 600,
+  maintenance = false,
+) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>Label</key><string>${label}</string>
-<key>ProgramArguments</key><array><string>${xml(node)}</string><string>${xml(cli)}</string><string>capture</string><string>--scheduled</string></array>
+<key>ProgramArguments</key><array><string>${xml(node)}</string><string>${xml(cli)}</string><string>capture</string><string>--scheduled</string>${maintenance ? '<string>--maintenance</string>' : ''}</array>
 <key>EnvironmentVariables</key><dict><key>DAYTRACE_HOME</key><string>${xml(home)}</string><key>PATH</key><string>${xml(searchPath)}</string></dict>
 <key>StartInterval</key><integer>${seconds}</integer>
 </dict></plist>\n`;
 }
-export function schedule(action: string, configured: boolean, interval?: string) {
+export function schedule(action: string, configured: boolean, interval?: string, maintenance = false) {
   if (!['install', 'uninstall'].includes(action)) throw new Error('Usage: schedule install|uninstall');
   if (process.platform !== 'darwin' || !process.getuid) throw new Error('Scheduling requires macOS launchd');
   return manageLaunchAgent(
@@ -32,6 +39,7 @@ export function schedule(action: string, configured: boolean, interval?: string)
     process.getuid(),
     (...args: string[]) => spawnSync('/bin/launchctl', args, { encoding: 'utf8' }),
     intervalSeconds(interval),
+    maintenance,
   );
 }
 
@@ -42,6 +50,7 @@ export function manageLaunchAgent(
   uid: number,
   run: (...args: string[]) => { status: number | null; stderr: string },
   seconds = 600,
+  maintenance = false,
 ) {
   const dir = path.join(home, 'Library', 'LaunchAgents');
   const file = path.join(dir, label + '.plist');
@@ -65,6 +74,7 @@ export function manageLaunchAgent(
         resolveDaytraceHome(),
         process.env.PATH ?? '/usr/bin:/bin',
         seconds,
+        maintenance,
       ),
       { mode: 0o600 },
     );

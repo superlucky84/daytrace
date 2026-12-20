@@ -297,3 +297,104 @@ it('keeps independent checkpoints when skipping agent-derived fields', (t) => {
   assert.match(files.get('workstreams.json')!.toString(), /approved note/);
   assert.doesNotMatch(files.get('workstreams.json')!.toString(), /codex/);
 });
+
+import { retain, compact, stats, dailyMaintenance } from '../src/retention.js';
+import { resolveDaytracePaths } from '../src/core/paths.js';
+import { plist } from '../src/skills/schedule.js';
+const future = Date.parse('2029-01-01Z');
+it('previews, archives, evicts, syncs and restores the same session across machines', (t) => {
+  const { store, cache, add } = fixture(t),
+    { remote, files } = fake();
+  const ref = add('history', 'full'),
+    file = path.join(cache, path.basename(ref));
+  const push = () => sync(store, 'cloud', cache, repo, remote, now);
+  push();
+  const original = files.get(ref)!;
+  fs.utimesSync(file, now, now);
+  const run = (action: 'archive' | 'gc', dry = false) =>
+    retain(store, cache, remote, repo, action, dry, future);
+  assert.equal(run('archive', true).eligible, 1);
+  assert.deepEqual(files.get(ref), original);
+  assert.equal(run('archive').changed, 1);
+  const dest = [...files.keys()].find((k) => k.startsWith('archives/2026/'))!;
+  assert.deepEqual(files.get(dest), original);
+  assert.equal(run('archive').changed, 0);
+  assert.equal(run('gc', true).eligible, 1);
+  assert.ok(fs.existsSync(file));
+  files.set(dest, Buffer.from('broken'));
+  assert.throws(() => run('gc'), /corrupt/);
+  assert.ok(fs.existsSync(file));
+  files.set(dest, original);
+  assert.equal(run('gc').changed, 1);
+  assert.ok(!fs.existsSync(file));
+  assert.equal(push().writes, 0);
+  const b = fixture(t);
+  sync(b.store, 'local', b.cache, repo, remote, now);
+  assert.equal(
+    showTranscript(b.store, b.cache, 'history', () => remote).turns[0]?.text,
+    'private discussion',
+  );
+  assert.equal(showTranscript(store, cache, 'history', () => remote).turns.length, 1);
+});
+it('protects restricted, recent, missing, different and pending copies', (t) => {
+  const { store, cache, add } = fixture(t),
+    { remote, files } = fake();
+  const refs = ['pending', 'summary', 'missing', 'changed', 'fresh', 'viewed', 'restricted', 'batch'].map(
+    (id) => add(id, 'full'),
+  );
+  sync(store, 'cloud', cache, repo, remote, now);
+  const file = (i: number) => path.join(cache, path.basename(refs[i]!));
+  refs.forEach((_, i) => fs.utimesSync(file(i), now, now));
+  store.enqueueOutbox({
+    id: 'sync:cloud:' + refs[0],
+    kind: 'transcript',
+    payload_json: '{}',
+    created_at: 1,
+    retry_count: 1,
+  });
+  store.db.prepare('INSERT INTO meta VALUES (?,?)').run('summary:' + refs[1], '{}');
+  files.delete(refs[2]!);
+  fs.appendFileSync(file(3), 'different');
+  fs.utimesSync(file(3), now, now);
+  fs.utimesSync(file(4), new Date(future), new Date(future));
+  store.db.prepare('INSERT INTO meta VALUES (?,?)').run('viewed:' + refs[5], String(future));
+  store.setRepoPolicy({ repo_id: 'restricted', profile: 'personal', policy: 'local-only', updated_at: 2 });
+  store.db.prepare("INSERT INTO summary_batches(ref,turns) VALUES (?,'[]')").run(refs[7]!);
+  assert.equal(retain(store, cache, remote, repo, 'gc', false, future).changed, 0);
+  assert.ok(refs.every((_, i) => fs.existsSync(file(i))));
+  const paths = { ...resolveDaytracePaths(cache), transcriptCacheDir: cache };
+  const before = stats(store, paths, now.getTime());
+  assert.equal(before.pending, 1);
+  assert.equal(before.cache.files, 8);
+  store.db.exec('DELETE FROM workstreams_fts');
+  compact(store);
+  assert.ok(store.search('restricted').length);
+  assert.deepEqual(stats(store, paths, now.getTime()), before);
+});
+it('bounds scheduled work, rotates candidates and requires opt-in', (t) => {
+  const { store, cache, add } = fixture(t),
+    { remote } = fake();
+  for (let i = 0; i < 26; i++) add('item' + i, 'full');
+  sync(store, 'cloud', cache, repo, remote, now);
+  assert.doesNotMatch(plist('n', 'c', 'h', 'p'), /--maintenance/);
+  assert.match(plist('n', 'c', 'h', 'p', 600, true), /--maintenance/);
+  assert.equal(dailyMaintenance(store, cache, remote, repo, future)?.[0]?.changed, 25);
+  assert.equal(dailyMaintenance(store, cache, remote, repo, future + 1), undefined);
+  assert.equal(dailyMaintenance(store, cache, remote, repo, future + 86400000)?.[0]?.changed, 1);
+});
+
+it('preserves concurrent remote edits and rejects an unexpected store', (t) => {
+  const { store, cache, add } = fixture(t),
+    { remote, files, state } = fake();
+  const ref = add('race', 'full');
+  sync(store, 'cloud', cache, repo, remote, now);
+  const run = () => retain(store, cache, remote, repo, 'archive', false, future);
+  assert.throws(() => retain(store, cache, remote, 'other/store', 'archive', false, future), /bound/);
+  const original = files.get(ref)!;
+  state.conflicts = [0, 409];
+  assert.equal(run().skipped.conflict, 1);
+  assert.notDeepEqual(files.get(ref), original);
+  assert.ok(files.get(ref)?.toString().endsWith('race'));
+  files.set(ref, original);
+  assert.equal(run().changed, 1);
+});
