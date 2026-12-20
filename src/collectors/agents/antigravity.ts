@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { ScanCursorRecord } from '../../core/types.js';
 import type { ParseAgentFileResult } from './claude.js';
 import { measureDroppedBytes, truncateAndRedact, type DistilledTurn } from './distiller.js';
-import { streamIncrementalJsonl, validCursor } from './stream.js';
+import { streamIncrementalJsonl, validCursor, isLogDirectory } from './stream.js';
 
 /**
  * Returns default Antigravity app data roots covering both local CLI (`~/.gemini/antigravity-cli`)
@@ -32,7 +32,7 @@ export function discoverAntigravityLogFiles(roots: readonly string[]): string[] 
 
   for (const root of roots) {
     const brainDir = path.join(root, 'brain');
-    if (!fs.existsSync(brainDir)) continue;
+    if (!isLogDirectory(brainDir)) continue;
 
     const walk = (dir: string, depth: number): void => {
       if (depth > 8) return;
@@ -49,6 +49,7 @@ export function discoverAntigravityLogFiles(roots: readonly string[]): string[] 
           if (ent.name === '.system_generated') {
             const candidate = path.join(full, 'logs', 'transcript.jsonl');
             try {
+              if (!fs.lstatSync(path.dirname(candidate)).isDirectory()) continue;
               const stat = fs.lstatSync(candidate);
               if (!stat.isSymbolicLink() && stat.isFile()) {
                 const real = fs.realpathSync(candidate);

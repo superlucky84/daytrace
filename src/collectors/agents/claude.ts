@@ -8,7 +8,7 @@ import {
   type DistilledTurn,
   type ParsedSessionDelta,
 } from './distiller.js';
-import { streamIncrementalJsonl, validCursor } from './stream.js';
+import { streamIncrementalJsonl, validCursor, isLogDirectory } from './stream.js';
 
 export function defaultClaudeRoot(
   env: NodeJS.ProcessEnv = process.env,
@@ -24,7 +24,7 @@ export function defaultClaudeRoot(
  */
 export function discoverClaudeLogFiles(claudeRoot: string): string[] {
   const projectsDir = path.join(claudeRoot, 'projects');
-  if (!fs.existsSync(projectsDir)) return [];
+  if (!isLogDirectory(projectsDir)) return [];
   const found: string[] = [];
 
   const walk = (dir: string, depth: number): void => {

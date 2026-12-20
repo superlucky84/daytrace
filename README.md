@@ -73,3 +73,9 @@ Only workstreams with known full policies are eligible for AI. A scan queues cha
 After configuring the permitted workspace roots, use `daytrace schedule install` in a macOS login session to run a one-shot capture every ten minutes by default. Use `daytrace schedule install --interval 15m` to select a period from 1 to 1440 minutes. Use `daytrace schedule uninstall` to remove it. The job relies on the user's GitHub CLI credentials and executable paths. It does not store authentication tokens in the plist.
 
 Run `daytrace skill install` after upgrading an older installation. The skills request context on startup and a checkpoint plus capture before handoff. Cloud setup must still make the CLI and skills available to each VM. An agent may not run the skill before abrupt termination.
+
+## Regression and performance checks
+
+Run `npm run check` from the source checkout. The suite uses synthetic repositories, isolated command-line fixtures and an in-memory GitHub transport. The recovery test deliberately terminates its own SQLite writer subprocess and reopens the database.
+
+Run `npm run bench:phase6` separately with at least 1.2 GiB of free temporary storage. It generates 10,000 events, 400 workstreams and three native JSONL logs containing synthetic tool outputs. It prints initial, unchanged and append scan timings, peak process RSS, Korean FTS latency and bounded recall input size. The benchmark deletes its fixtures on normal completion. See [Phase 6 measurements](docs/evidence/phase6/RESULTS.md).

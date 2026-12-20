@@ -1,6 +1,6 @@
 # daytrace — 구현 계획
 
-- 상태: Phase 5 구현 및 자동 검증 완료 (리뷰 대기)
+- 상태: Phase 6 자동 검증 완료
 - 갱신일: 2026-12-20
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -206,18 +206,29 @@ Files:
 - `test/phase5.test.ts` (added)
 - `test/sync.test.ts` (modified)
 
-## Phase 6 — Test Hardening (성능 · 경계 · 보안 · 장애 복원력 강화): planned
+### Phase 5 리뷰 반영
+
+- `8579a0a`에서 혼합 세션의 전송 제한, 동기화 범위별 미전송 ID 유지, 정책 변경 직후 AI 차단, 검색어 전송 동의, 독립 체크포인트 보존, 세션 인덱스와 구간별 요약 재시작, SQL 필터, AI 진단, 주기 설정을 반영했다. 자동 테스트 49개를 통과했다.
+
+## Phase 6 — Test Hardening (성능 · 경계 · 보안 · 장애 복원력 강화): done
 
 Refs: RQ-03, RQ-08, RQ-09, RQ-10, RQ-13, RQ-14, RQ-15, DC-04, DC-05, DC-06, DC-10, DC-12, M-12, M-13
 
 - **진입 조건**: Phase 5 종료.
 - **구현 체크리스트**:
-  - [ ] 대규모 합성 벤치마크(이벤트 10,000건+, Workstream 400건+, 가상 3대장 원본 로그 1GB+)에서 FTS5 한글 검색 지연(<50ms), 증분 스트리밍 스캔 지연/메모리, AI 입력 상한(Top-20 카드 이하)을 검증한다.
-  - [ ] 부분 쓰기·깨진 JSONL 라인, 파일 로테이션/inode 변경, 한글·공백 포함 경로, 심볼릭 링크 순환에 대한 경계 테스트를 추가한다.
-  - [ ] `local-only` / `summary-only` 저장소 및 Tier 3 날것 로그·시크릿 패턴이 어떤 동기화 경로로도 원격 페이로드에 포함되지 않음을 회귀 테스트로 고정한다.
-  - [ ] Outbox 누적 중 프로세스 중단·재시작, `workstreams.json`·`events/` 동시 push 409/422 경합, 클라우드 냉기동 시 Tier 2 일괄 미다운로드를 검증한다.
+  - [x] 대규모 합성 벤치마크(이벤트 10,000건+, Workstream 400건+, 가상 3대장 원본 로그 1GB+)에서 FTS5 한글 검색 지연(<50ms), 증분 스트리밍 스캔 지연/메모리, AI 입력 상한(Top-20 카드 이하)을 검증한다.
+  - [x] 부분 쓰기·깨진 JSONL 라인, 파일 로테이션/inode 변경, 한글·공백 포함 경로, 심볼릭 링크 순환에 대한 경계 테스트를 추가한다.
+  - [x] `local-only` 자료, `summary-only`의 Tier 2 대화 및 Tier 3 날것 로그·시크릿 패턴이 어떤 동기화 경로로도 원격 페이로드에 포함되지 않음을 회귀 테스트로 고정한다.
+  - [x] Outbox 누적 중 프로세스 중단·재시작, `workstreams.json`·`events/` 동시 push 409/422 경합, 클라우드 냉기동 시 Tier 2 일괄 미다운로드를 검증한다.
 - **기준 검증**: 전체 단위·경계·보안·성능 회귀 테스트 통과 및 기준 수치 기록.
 - **종료 기준**: 성능·보안·장애 복원력 항목에 알려진 회귀나 미처리 경계 결함이 없다.
+
+- **결과**: 전체 테스트 55/55 통과. 1,075,945,101바이트 합성 로그에서 한글 검색 p95 5.199ms, 변경 없는 스캔 1.82ms, 증분 스캔 42.36ms. [재현 방법과 상세 결과](evidence/phase6/RESULTS.md).
+
+Files:
+- `README.md`, `docs/IMPLEMENT.md`, `package.json` (modified)
+- `src/collectors/agents/antigravity.ts`, `src/collectors/agents/claude.ts`, `src/collectors/agents/codex.ts`, `src/collectors/agents/stream.ts` (modified)
+- `scripts/phase6-bench.mjs`, `test/phase6.test.ts`, `docs/evidence/phase6/RESULTS.md` (added)
 
 ## Phase 7 — Integration Test (멀티 머신 · 클라우드 종단 검증 및 패키징): planned
 
@@ -239,7 +250,7 @@ Refs: RQ-01, RQ-02, RQ-03, RQ-04, RQ-05, RQ-06, RQ-07, RQ-08, RQ-09, RQ-10, RQ-1
 
 이 프로젝트의 현재 인계는 이 블록 하나다. 이전 내용은 git 이력에 남는다.
 
-- **현재 상태 (2026-12-20)**: Phase 5 CLI, AI 파이프라인, 글로벌 스킬과 launchd 등록·해제 구현 완료.
-- **검증**: 41개 자동 테스트 통과. 실제 macOS 주기 실행, 외부 모델 CLI별 인증과 응답 형식, 세션 종료 전 스킬 실행은 실환경 검증이 필요하다.
-- **다음 단계**: Phase 5 리뷰 후 Phase 6 성능·장애 복원력 검증.
-- **기준 커밋**: Phase 4.1 `606f8d3`.
+- **현재 상태 (2026-12-20)**: Phase 5 리뷰 수정 및 Phase 6 성능·보안·복구 검증 완료.
+- **검증**: 자동 테스트 55개와 합성 로그 벤치마크 통과. 실제 macOS 주기 실행, 외부 AI CLI 인증과 에이전트 종료 시점의 동작은 별도 검증 대상이다.
+- **다음 단계**: Phase 7 멀티 머신 통합 검증 및 패키징.
+- **기준 커밋**: Phase 4.1 `606f8d3`, Phase 5 `e9cd636`, 리뷰 수정 `8579a0a`.

@@ -176,3 +176,12 @@ export function validCursor(file: string, cursor: ScanCursorRecord | null) {
   const stat = fs.lstatSync(file);
   return String(stat.ino) === cursor.inode && stat.size >= cursor.byte_offset ? cursor : null;
 }
+
+// Discovery may encounter inaccessible agent homes and links to unrelated directories.
+export function isLogDirectory(directory: string): boolean {
+  try {
+    return fs.lstatSync(directory).isDirectory();
+  } catch {
+    return false;
+  }
+}

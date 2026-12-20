@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { ScanCursorRecord } from '../../core/types.js';
 import type { ParseAgentFileResult } from './claude.js';
 import { measureDroppedBytes, truncateAndRedact, type DistilledTurn } from './distiller.js';
-import { streamIncrementalJsonl, validCursor } from './stream.js';
+import { streamIncrementalJsonl, validCursor, isLogDirectory } from './stream.js';
 
 export function defaultCodexHome(
   env: NodeJS.ProcessEnv = process.env,
@@ -20,7 +20,7 @@ export function defaultCodexHome(
  */
 export function discoverCodexLogFiles(codexHome: string): string[] {
   const sessionsDir = path.join(codexHome, 'sessions');
-  if (!fs.existsSync(sessionsDir)) return [];
+  if (!isLogDirectory(sessionsDir)) return [];
   const found: string[] = [];
 
   const walk = (dir: string, depth: number): void => {
