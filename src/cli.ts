@@ -1,12 +1,11 @@
 import { stricter } from './core/policy.js';
 import { resolveEffectivePolicy } from './collectors/workspace.js';
 import { agentGuide, formatAgentGuide } from './skills/guide.js';
-import { compact, stats, retain, dailyMaintenance } from './retention.js';
-import { provider, type Model } from './ai/provider.js';
-import { summarize } from './ai/pipeline.js';
+import { compact, stats, retain } from './retention.js';
+import { provider } from './ai/provider.js';
 import { query } from './ai/commands.js';
 import { intervalSeconds, schedule } from './skills/schedule.js';
-import { installSkills, readPortable } from './skills/install.js';
+import { installSkills } from './skills/install.js';
 import { Remote } from './sync/gh-api.js';
 import { showTranscript, sync, pullContext } from './sync/engine.js';
 import { defaultClaudeRoot } from './collectors/agents/claude.js';
@@ -15,25 +14,22 @@ import { defaultAntigravityRoots } from './collectors/agents/antigravity.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { readPackageVersion } from './core/version.js';
-import {
-  CAPTURE_FLAGS,
-  CAPTURE_VALUE_FLAGS,
-  CONFIG_VALUE_FLAGS,
-  SCAN_FLAGS,
-  SCAN_VALUE_FLAGS,
-  unknownOption,
-} from './core/args.js';
+import { CONFIG_VALUE_FLAGS, unknownOption } from './core/args.js';
 export { readPackageVersion };
-import { scanAgentLogs, type AgentLogsScanResult } from './collectors/agents/index.js';
-import { relatedCapture, type RelatedScope } from './collectors/related.js';
-import { scanWorkspaces } from './collectors/git.js';
+import { detectEnvKind, resolveDaytraceHome, resolveDaytracePaths, resolveOrCreateMachineId } from './core/paths.js';
+import { appendLog, hookStatus, installClaudeHooks, requestCapture, rotateLog, runCaptureWorker } from './skills/hooks.js';
+import { scheduleStatus } from './skills/schedule.js';
+import { CLOUD_HINT, runCloudInit, runSetup, type SetupResult } from './setup.js';
+import type { DaytraceConfig, WorkspaceRootConfig } from './core/types.js';
 import {
-  detectEnvKind,
-  resolveDaytraceHome,
-  resolveDaytracePaths,
-  resolveOrCreateMachineId,
-} from './core/paths.js';
-import type { DaytraceConfig, SyncPolicy, WorkspaceProfile, WorkspaceRootConfig } from './core/types.js';
+  CliError,
+  destination,
+  diagnosticsFor,
+  parseFlagValues,
+  readLastCapture,
+  runCapture,
+  type CaptureOutcome,
+} from './capture.js';
 import { DaytraceStore } from './store/db.js';
 
 export interface CliIo {
@@ -49,6 +45,9 @@ const DEFAULT_IO: CliIo = {
 const MEMORY = ['recent', 'recall', 'show', 'checkpoint', 'brief', 'report'];
 const MAINTENANCE = ['stats', 'gc', 'archive', 'compact'];
 const ALL_COMMANDS = [
+  'setup',
+  'cloud-init',
+  'hook',
   'agents',
   'scan',
   'init',
@@ -66,13 +65,30 @@ export function formatHelp(version: string): string {
   return [
     `daytrace v${version} — Personal cross-repo working memory for developers & AI coding agents`,
     '',
+    'Start here (run from any folder):',
+    '  Local, once per computer:',
+    '    npx -y @kimjinwoo/daytrace setup --store OWNER/daytrace-store --store-account LOGIN --personal ~/dev [--work ~/work]',
+    '  Cloud environment setup script:',
+    '    npx -y @kimjinwoo/daytrace cloud-init --store OWNER/daytrace-store --store-account LOGIN',
+    '  Check:',
+    '    npx -y @kimjinwoo/daytrace doctor',
+    '',
     'Usage:',
-    '  npx -y @kimjinwoo/daytrace bootstrap --store OWNER/daytrace-store --store-account LOGIN',
     '  daytrace <command> [options]',
     '  daytrace --version | -v',
     '  daytrace --help | -h',
     '',
-    'Implemented commands:',
+    'Setup commands:',
+    '  setup --store owner/repo [--store-account login] [--personal DIR]... [--work DIR]... [--every 10m]',
+    '        [--no-schedule] [--no-hooks] [--no-agents|--agents] [--offline] [--ai-provider NAME] [--create-private]',
+    '                      Register roots, install skills and Claude Code hooks, capture once, schedule on macOS.',
+    '                      Re-run to add roots; existing restrictions are kept.',
+    '  cloud-init --store owner/repo [--store-account login] [--root DIR] [--no-hooks]',
+    '                      For cloud setup scripts: watch the folder holding the checkouts. Never fails the start.',
+    '  hook stop|session-end  Called by Claude Code hooks; queues a background capture',
+    '  hook install        Reinstall the Claude Code hooks only',
+    '',
+    'Other commands:',
     '  agents help [--json]  Agent setup, recall, checkpoint and capture guide',
     '  scan [--root <dir>] [--profile personal|work] [--policy full|summary-only|local-only] [--gh-pr] [--no-agents]',
     '                      Incrementally scan Git repos, deleted branches, docatlas docs, and 3-agent logs',
@@ -85,7 +101,8 @@ export function formatHelp(version: string): string {
     '  sync                Sync local events & catalog with <user>/daytrace-store',
     '  show <id> --transcript  Read a session or the latest session in a workstream',
     '',
-    '  capture [--root <dir>] [--related-root <dir>] [--no-agents] [--maintenance]   Sync and optionally run due maintenance',
+    '  capture [--root <dir>] [--related-root <dir>] [--no-agents] [--maintenance]',
+    '                      Scan registered roots (or --root) and sync; optionally run due maintenance',
     '  recent [--days N] [--repo ID] [--pull]',
     '  recall "<query>" [--ai-query]    Find repo, branch state, docs, and context from vague query',
     '  show <id>           Inspect workstream timeline',
@@ -107,31 +124,6 @@ export function formatHelp(version: string): string {
   ].join('\n');
 }
 
-interface ParsedFlagResult {
-  values: string[];
-  error?: string;
-}
-
-function parseFlagValues(argv: readonly string[], flag: string): ParsedFlagResult {
-  const values: string[] = [];
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i] ?? '';
-    if (arg === flag) {
-      const next = argv[i + 1];
-      if (!next || next.startsWith('-')) {
-        return { values, error: `Missing value for flag "${flag}".` };
-      }
-      values.push(next);
-      i++;
-    } else if (arg.startsWith(`${flag}=`)) {
-      const val = arg.slice(flag.length + 1);
-      if (!val) return { values, error: `Missing value for flag "${flag}".` };
-      values.push(val);
-    }
-  }
-  return { values };
-}
-
 function emitError(
   io: CliIo,
   jsonMode: boolean,
@@ -147,255 +139,65 @@ function emitError(
   return 1;
 }
 
-function diagnosticsFor(store: DaytraceStore, model?: Model) {
-  const reasons = new Set<string>();
-  if (model)
-    model.fallback = (reason) => {
-      reasons.add(reason);
-      store.db
-        .prepare("INSERT OR REPLACE INTO meta VALUES ('last_ai_fallback',?)")
-        .run(JSON.stringify({ reason, at: new Date().toISOString() }));
-    };
-  return reasons;
+function printCapture(io: CliIo, json: boolean, outcome: CaptureOutcome, extra: Record<string, unknown> = {}) {
+  if (json) io.stdout(JSON.stringify({ ok: true, ...outcome.data, ...extra }) + '\n');
+  else {
+    for (const line of outcome.warnings) io.stderr(line + '\n');
+    for (const line of outcome.human) io.stdout(line + '\n');
+  }
+  return 0;
 }
 
-async function handleScanCommand(
-  argv: readonly string[],
-  jsonMode: boolean,
-  io: CliIo,
-  capture = false,
-  setup?: { info: object; interval?: string; roots: string[] },
-): Promise<number> {
-  const rootsRes = parseFlagValues(argv, '--root');
-  if (rootsRes.error) return emitError(io, jsonMode, 'invalid_argument', rootsRes.error);
-  const profileRes = parseFlagValues(argv, '--profile');
-  if (profileRes.error) return emitError(io, jsonMode, 'invalid_argument', profileRes.error);
-  const policyRes = parseFlagValues(argv, '--policy');
-  if (policyRes.error) return emitError(io, jsonMode, 'invalid_argument', policyRes.error);
-
-  const roots = rootsRes.values;
-  const extra = parseFlagValues(argv, '--related-root');
-  if (extra.error) return emitError(io, jsonMode, 'invalid_argument', extra.error);
-  const unknown = capture
-    ? unknownOption(argv, CAPTURE_VALUE_FLAGS, CAPTURE_FLAGS)
-    : unknownOption(argv, SCAN_VALUE_FLAGS, SCAN_FLAGS);
-  if (unknown) return emitError(io, jsonMode, 'invalid_argument', unknown);
-  if (extra.values.length && (!capture || roots.length !== 1))
-    return emitError(io, jsonMode, 'invalid_argument', '--related-root requires capture with one --root');
-  const profileRaw = profileRes.values[0];
-  const policyRaw = policyRes.values[0];
-  const enableGhPr = argv.includes('--gh-pr');
-  const skipAgents = argv.includes('--no-agents');
-
-  if (profileRaw && profileRaw !== 'personal' && profileRaw !== 'work') {
-    return emitError(
-      io,
-      jsonMode,
-      'invalid_argument',
-      `Invalid --profile "${profileRaw}". Expected "personal" or "work".`,
-    );
-  }
-  if (policyRaw && policyRaw !== 'full' && policyRaw !== 'summary-only' && policyRaw !== 'local-only') {
-    return emitError(
-      io,
-      jsonMode,
-      'invalid_argument',
-      `Invalid --policy "${policyRaw}". Expected "full", "summary-only", or "local-only".`,
-    );
-  }
-
-  for (const r of roots) {
-    if (!fs.existsSync(path.resolve(r))) {
-      return emitError(io, jsonMode, 'invalid_path', `Workspace root does not exist: ${path.resolve(r)}`);
-    }
-  }
-
-  const profileOverride = profileRaw as WorkspaceProfile | undefined;
-  const policyOverride = policyRaw as SyncPolicy | undefined;
-
-  const paths = resolveDaytracePaths(resolveDaytraceHome());
-  const machineId = resolveOrCreateMachineId(paths);
-  const env = detectEnvKind();
-
-  const cfg: Partial<DaytraceConfig> = fs.existsSync(paths.configPath)
-    ? JSON.parse(fs.readFileSync(paths.configPath, 'utf8'))
-    : {};
-  if (argv.includes('--scheduled') && !cfg.workspaces?.length)
-    throw new Error('Scheduled capture requires registered roots');
-  const model = provider(cfg.ai_provider, env, argv.includes('--fast'));
-  let workspaces: WorkspaceRootConfig[] = [];
-  if (roots.length > 0) {
-    workspaces = roots.map((r) => {
-      const dir = path.resolve(r);
-      const old = cfg.workspaces
-        ?.filter((w) => dir === w.path || dir.startsWith(w.path + path.sep))
-        .sort((a, b) => b.path.length - a.path.length)[0];
-      return {
-        path: dir,
-        profile: profileOverride ?? old?.profile ?? 'personal',
-        policy: policyOverride ?? old?.policy,
-      };
-    });
-    // Retain narrower policies when an explicit parent root is scanned.
-    for (const nested of cfg.workspaces ?? []) {
-      if (
-        workspaces.some((w) => nested.path.startsWith(w.path + path.sep)) &&
-        !workspaces.some((w) => w.path === nested.path)
-      )
-        workspaces.push(nested);
-    }
-  } else {
-    workspaces = (cfg.workspaces ?? []).map((w) => ({
-      ...w,
-      profile: profileOverride ?? w.profile,
-      policy: policyOverride ?? w.policy,
-    }));
-  }
-  if (workspaces.length === 0) {
-    workspaces = [
-      {
-        path: process.cwd(),
-        profile: profileOverride ?? 'personal',
-        policy: policyOverride,
-      },
-    ];
-  }
-
-  const store = new DaytraceStore(paths.dbPath);
+async function handleScanCommand(argv: readonly string[], jsonMode: boolean, io: CliIo, capture = false) {
+  // launchd appends every run to one file; the next run opens a fresh one.
+  if (argv.includes('--scheduled')) rotateLog(path.join(resolveDaytraceHome(), 'logs', 'launchd.log'));
   try {
-    const reasons = diagnosticsFor(store, model);
-    const repos = scanWorkspaces({
-      store,
-      workspaces,
-      machineId,
-      env,
-      enableGhPrLookup: enableGhPr,
-    });
-
-    const policies = [...workspaces, ...(cfg.workspaces ?? [])];
-    store.applyPolicies(machineId, policies);
-    const scope = capture ? new Set(repos.map((r) => r.repo_id)) : undefined;
-    const related = capture ? relatedCapture(store, machineId, env, repos, policies) : undefined;
-    if (extra.values.length) related?.explicit(extra.values);
-    const agents: AgentLogsScanResult | null = skipAgents
-      ? null
-      : await scanAgentLogs({
-          store,
-          model,
-          queueSummaries: !!cfg.ai_provider,
-          allowedRepos: scope,
-          linkRepositories: related?.link,
-          transcriptCacheDir: paths.transcriptCacheDir,
-          machineId,
-          env,
-        });
-
-    if (related?.scope.repos.size) store.applyPolicies(machineId, policies);
-    const ai = summarize(
-      store,
-      paths.transcriptCacheDir,
-      skipAgents ? undefined : model,
-      capture && !argv.includes('--scheduled'),
-      Date.now(),
-      scope,
-    );
-    const result = capture
-      ? handleRemoteSync(
-          cfg,
-          store,
-          machineId,
-          paths.transcriptCacheDir,
-          policies,
-          scope,
-          skipAgents,
-          related?.scope,
-        )
-      : undefined;
-    const maintenance =
-      result && !skipAgents && argv.includes('--maintenance')
-        ? dailyMaintenance(store, paths.transcriptCacheDir, destination(cfg).remote, result.repo)
-        : undefined;
-    const scheduled = setup?.interval
-      ? schedule('install', true, setup.interval, argv.includes('--maintenance'), [
-          ...setup.roots.flatMap((root) => ['--root', root]),
-          ...argv.filter((flag) => ['--no-agents', '--fast'].includes(flag)),
-        ])
-      : undefined;
-    if (!jsonMode && setup)
-      io.stdout('Bootstrap complete. ' + (scheduled ? 'Scheduled via launchd.' : '') + '\n');
-    if (maintenance && !jsonMode) io.stdout(JSON.stringify(maintenance) + '\n');
-    if (jsonMode) {
-      io.stdout(
-        JSON.stringify({
-          ok: true,
-          maintenance,
-          ...setup?.info,
-          scheduled,
-          command: setup ? 'bootstrap' : capture ? 'capture' : 'scan',
-          ai: { ...ai, fallbacks: [...reasons] },
-          sync: result,
-          machine_id: machineId,
-          env,
-          related: related?.scope.links.size
-            ? { repositories: [...related.scope.repos], workstreams: [...related.scope.links] }
-            : undefined,
-          repos_scanned: repos.length,
-          repos,
-          agents,
-        }) + '\n',
-      );
-    } else {
-      if (reasons.size) io.stderr('AI fallback: ' + [...reasons].join(', ') + '\n');
-      if (ai.failed) io.stderr(`AI summaries pending retry: ${ai.failed}\n`);
-      if (result)
-        io.stdout(
-          `Synced ${result.repo} · ${result.writes} writes · ${result.pulled} new events · ${ai.summarized} summaries\n`,
-        );
-      for (const id of related?.scope.links ?? []) io.stdout('Linked Git workstream ' + id + '\n');
-      io.stdout(`Scanned ${repos.length} git repo(s) [machine=${machineId}, env=${env}]:\n`);
-      for (const r of repos) {
-        io.stdout(
-          `  - ${r.repo_id} (${r.policy}): ${r.active_branches.length} active, ${r.deleted_branches.length} deleted, ${r.docs_found} docs (+${r.events_inserted} events)\n`,
-        );
-      }
-      if (agents) {
-        for (const failure of agents.failures)
-          io.stderr(`Scan warning for ${failure.file}: ${failure.reason}\n`);
-        io.stdout(
-          `Agent logs: ${agents.files_checked} file(s) checked, ${agents.sessions_updated} session(s) updated (+${agents.events_inserted} events, ${agents.wmux_enriched} wmux-enriched)\n`,
-        );
-      }
-    }
-    return 0;
-  } finally {
-    store.close();
+    return printCapture(io, jsonMode, await runCapture(argv, capture));
+  } catch (error: unknown) {
+    if (error instanceof CliError) return emitError(io, jsonMode, error.code, error.message, error.extra);
+    throw error;
   }
 }
 
-function destination(existing: Partial<DaytraceConfig>, repo?: string, login?: string) {
-  const portable = existing.store_repo ? {} : readPortable();
-  const fixed =
-    repo ??
-    (existing.fixed_store ? existing.store_repo : undefined) ??
-    (existing.store_repo ? undefined : (portable.store_repo ?? process.env.DAYTRACE_STORE));
-  const account = login ?? existing.store_account ?? portable.store_account;
-  const expected = fixed ?? existing.store_repo;
-  const remote = new Remote(undefined, fixed, account);
-  return { fixed, account, expected, remote };
+function printSetup(io: CliIo, json: boolean, result: SetupResult) {
+  if (json) io.stdout(JSON.stringify(result.data) + '\n');
+  else {
+    for (const line of result.warnings) io.stderr(line + '\n');
+    for (const line of result.human) io.stdout(line + '\n');
+  }
+  return result.code;
 }
 
-function handleRemoteSync(
-  cfg: Partial<DaytraceConfig>,
-  store: DaytraceStore,
-  machine: string,
-  cache: string,
-  roots: WorkspaceRootConfig[],
-  scope?: Set<string>,
-  skipAgents = false,
-  related?: RelatedScope,
-) {
-  const { expected, remote } = destination(cfg);
-  return sync(store, machine, cache, expected, remote, new Date(), roots, scope, skipAgents, related);
+async function handleHook(args: readonly string[], json: boolean, io: CliIo) {
+  const event = args[0];
+  if ((event === 'stop' || event === 'session-end') && args.length === 1) {
+    // Hooks must stay silent and never fail the agent's turn.
+    requestCapture(event);
+    return 0;
+  }
+  if (event === 'run' && args.length === 1) {
+    const home = resolveDaytraceHome();
+    const stamp = () => new Date().toISOString() + ' ';
+    await runCaptureWorker(async () => {
+      try {
+        const outcome = await runCapture(['--hook', '--maintenance'], true, 'hook');
+        appendLog(home, [...outcome.warnings, ...outcome.human].map((line) => stamp() + line + '\n').join(''));
+        return 0;
+      } catch (error) {
+        appendLog(home, stamp() + 'capture failed: ' + (error instanceof Error ? error.message : String(error)) + '\n');
+        return 1;
+      }
+    }, home);
+    return 0;
+  }
+  if (event === 'install' && args.filter((a) => a !== '--json').length === 1) {
+    const result = installClaudeHooks(resolveDaytraceHome());
+    if (json) io.stdout(JSON.stringify({ ok: result.installed, ...result }) + '\n');
+    else io.stdout((result.installed ? 'Claude Code hooks installed in ' : 'Hooks not installed: ') + result.file + '\n');
+    if (!result.installed && 'warning' in result && !json) io.stderr(result.warning + '\n');
+    return result.installed ? 0 : 1;
+  }
+  return emitError(io, json, 'invalid_argument', 'Usage: daytrace hook stop|session-end|run|install');
 }
 
 async function handleRemote(command: string, args: readonly string[], json: boolean, io: CliIo) {
@@ -585,7 +387,13 @@ async function handleRemote(command: string, args: readonly string[], json: bool
           ...selected.flatMap((dir) => ['--root', dir]),
           ...args.filter((arg) => ['--no-agents', '--maintenance', '--fast'].includes(arg)),
         ];
-        return handleScanCommand(captureArgs, json, io, true, { info: setupInfo, interval, roots: selected });
+        const outcome = await runCapture(captureArgs, true, 'setup');
+        // The LaunchAgent reads registered roots when it runs, so later setups never drop earlier roots.
+        const scheduled = interval
+          ? schedule('install', true, interval, args.includes('--maintenance'), args.includes('--no-agents') ? ['--no-agents'] : [])
+          : undefined;
+        if (!json) io.stdout('Bootstrap complete. ' + (scheduled ? 'Scheduled via launchd.' : '') + '\n');
+        return printCapture(io, json, outcome, { ...setupInfo, scheduled, command: 'bootstrap' });
       }
       return print({ ...info, workspaces: config.workspaces });
     } catch (err) {
@@ -607,7 +415,7 @@ async function handleRemote(command: string, args: readonly string[], json: bool
       );
     }
     if (MEMORY.includes(command) && !(command === 'show' && args.includes('--transcript'))) {
-      const env = detectEnvKind();
+      const env = detectEnvKind(process.env, existing.env);
       store.applyPolicies(resolveOrCreateMachineId(paths), existing.workspaces ?? []);
       const fast = args.includes('--fast');
       let warning: string | undefined;
@@ -638,7 +446,15 @@ async function handleRemote(command: string, args: readonly string[], json: bool
         ...defaultAntigravityRoots(),
       ].map((dir) => ({ path: dir, exists: fs.existsSync(dir) }));
       const last = store.db.prepare("SELECT value FROM meta WHERE key='last_ai_fallback'").get();
+      const env = detectEnvKind(process.env, existing.env);
       const diagnostics = {
+        env,
+        machine_id: existing.machine_id ?? null,
+        roots: existing.workspaces ?? [],
+        no_agents: !!existing.no_agents,
+        last_capture: readLastCapture(paths.homeDir),
+        hooks: hookStatus(),
+        schedule: process.platform === 'darwin' ? scheduleStatus() : { supported: false },
         ai_provider: existing.ai_provider ?? null,
         last_ai_fallback: last ? JSON.parse(String(last.value)) : null,
         logs,
@@ -649,6 +465,7 @@ async function handleRemote(command: string, args: readonly string[], json: bool
         if (info.permissions?.push === false) throw new Error('No push permission');
         return print({ ...info, ...diagnostics });
       } catch (err) {
+        const hint = env === 'cloud' ? CLOUD_HINT : undefined;
         return emitError(
           io,
           json,
@@ -656,9 +473,10 @@ async function handleRemote(command: string, args: readonly string[], json: bool
           (remote.repo || existing.store_repo || 'gh') +
             ': ' +
             String(err) +
+            (hint ? ' ' + hint : '') +
             ' ' +
             (json ? '' : JSON.stringify(diagnostics)),
-          diagnostics,
+          { ...diagnostics, hint },
         );
       }
     }
@@ -737,6 +555,17 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
         io.stdout(formatHelp(version));
       }
       return 0;
+    }
+
+    if (firstPositional === 'setup' || firstPositional === 'cloud-init' || firstPositional === 'hook') {
+      const args = argv.slice(argv.indexOf(firstPositional) + 1);
+      if (firstPositional === 'hook') return await handleHook(args, jsonMode, io);
+      try {
+        return printSetup(io, jsonMode, await (firstPositional === 'setup' ? runSetup(args) : runCloudInit(args)));
+      } catch (error: unknown) {
+        if (error instanceof CliError) return emitError(io, jsonMode, error.code, error.message, error.extra);
+        throw error;
+      }
     }
 
     if (MAINTENANCE.includes(firstPositional)) {

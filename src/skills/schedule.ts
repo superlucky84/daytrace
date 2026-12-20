@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { resolveDaytraceHome } from '../core/paths.js';
+import { stableCli } from './hooks.js';
 
 const label = 'io.daytrace.capture';
 function xml(s: string) {
@@ -27,7 +28,10 @@ export function plist(
 <key>Label</key><string>${label}</string>
 <key>ProgramArguments</key><array><string>${xml(node)}</string><string>${xml(cli)}</string><string>capture</string><string>--scheduled</string>${maintenance ? '<string>--maintenance</string>' : ''}${captureArgs.map((arg) => '<string>' + xml(arg) + '</string>').join('')}</array>
 <key>EnvironmentVariables</key><dict><key>DAYTRACE_HOME</key><string>${xml(home)}</string><key>PATH</key><string>${xml(searchPath)}</string></dict>
+<key>RunAtLoad</key><true/>
 <key>StartInterval</key><integer>${seconds}</integer>
+<key>StandardOutPath</key><string>${xml(path.join(home, 'logs', 'launchd.log'))}</string>
+<key>StandardErrorPath</key><string>${xml(path.join(home, 'logs', 'launchd.log'))}</string>
 </dict></plist>\n`;
 }
 export function schedule(
@@ -75,11 +79,12 @@ export function manageLaunchAgent(
   }
   if (action === 'install') {
     fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(path.join(resolveDaytraceHome(), 'logs'), { recursive: true, mode: 0o700 });
     fs.writeFileSync(
       file,
       plist(
         process.execPath,
-        scheduledCli(),
+        stableCli(),
         resolveDaytraceHome(),
         process.env.PATH ?? '/usr/bin:/bin',
         seconds,
@@ -94,16 +99,7 @@ export function manageLaunchAgent(
   return { action, file };
 }
 
-// npx may evict its cache before the next login. Keep the dependency-free
-// package in the user's data directory when installing a LaunchAgent.
-function scheduledCli() {
-  const cli = fs.realpathSync(process.argv[1]!);
-  if (!cli.includes(path.sep + '_npx' + path.sep)) return cli;
-  const pkg = path.dirname(path.dirname(cli));
-  const dest = path.join(resolveDaytraceHome(), 'launchd');
-  fs.mkdirSync(dest, { recursive: true, mode: 0o700 });
-  for (const item of ['package.json', 'bin', 'dist']) {
-    fs.cpSync(path.join(pkg, item), path.join(dest, item), { recursive: true });
-  }
-  return path.join(dest, 'bin', 'daytrace.js');
+export function scheduleStatus(home = os.homedir()) {
+  const file = path.join(home, 'Library', 'LaunchAgents', label + '.plist');
+  return { file, installed: fs.existsSync(file) };
 }

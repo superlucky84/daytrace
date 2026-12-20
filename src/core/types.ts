@@ -188,4 +188,6 @@ export interface DaytraceConfig {
   ai_provider?: AgentProvider;
   /** Set by cloud-init so the environment kind survives setup scripts that lack runtime variables. */
   env?: EnvKind;
+  /** Set by `setup --no-agents`: unattended captures (hooks, launchd) skip agent sessions. */
+  no_agents?: boolean;
 }

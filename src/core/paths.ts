@@ -39,7 +39,11 @@ function isTruthyEnv(val: string | undefined): boolean {
   return normalized !== '' && normalized !== '0' && normalized !== 'false' && normalized !== 'no';
 }
 
-export function detectEnvKind(env: NodeJS.ProcessEnv = process.env): EnvKind {
+/**
+ * `configured` is the kind `cloud-init` stored in config.json. It covers setup
+ * scripts that run before the agent's own environment variables exist.
+ */
+export function detectEnvKind(env: NodeJS.ProcessEnv = process.env, configured?: EnvKind): EnvKind {
   const explicit = env.DAYTRACE_ENV?.trim().toLowerCase();
   if (explicit === 'cloud') return 'cloud';
   if (explicit === 'local') return 'local';
@@ -47,11 +51,12 @@ export function detectEnvKind(env: NodeJS.ProcessEnv = process.env): EnvKind {
     isTruthyEnv(env.CODESPACES) ||
     isTruthyEnv(env.CLOUD_SHELL) ||
     isTruthyEnv(env.ANTIGRAVITY_REMOTE) ||
-    isTruthyEnv(env.CONTAINER_ID)
+    isTruthyEnv(env.CONTAINER_ID) ||
+    isTruthyEnv(env.CLAUDE_CODE_REMOTE)
   ) {
     return 'cloud';
   }
-  return 'local';
+  return configured === 'cloud' ? 'cloud' : 'local';
 }
 
 export function defaultPolicyForProfile(profile: WorkspaceProfile): SyncPolicy {
@@ -87,18 +92,20 @@ export function resolveOrCreateMachineId(
   const explicit = env.DAYTRACE_MACHINE_ID?.trim();
   if (explicit) return sanitizeSlug(explicit, 64);
 
+  let configured: EnvKind | undefined;
   if (fs.existsSync(paths.configPath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(paths.configPath, 'utf8')) as Partial<DaytraceConfig>;
       if (typeof parsed.machine_id === 'string' && parsed.machine_id.trim()) {
         return parsed.machine_id.trim();
       }
+      configured = parsed.env;
     } catch {
       // Fall through and regenerate cleanly if config is unreadable
     }
   }
 
-  const envKind = detectEnvKind(env);
+  const envKind = detectEnvKind(env, configured);
   const randHex = crypto.randomBytes(4).toString('hex');
   const machineId =
     envKind === 'cloud'
@@ -116,13 +123,10 @@ export function resolveOrCreateMachineId(
       try {
         const existing = JSON.parse(fs.readFileSync(paths.configPath, 'utf8')) as Partial<DaytraceConfig>;
         config = {
+          ...existing,
           schema_version: existing.schema_version ?? 1,
           machine_id: machineId,
-          store_repo: existing.store_repo,
-          store_account: existing.store_account,
-          fixed_store: existing.fixed_store,
           workspaces: Array.isArray(existing.workspaces) ? existing.workspaces : [],
-          ai_provider: existing.ai_provider,
         };
       } catch {
         // Keep fresh config

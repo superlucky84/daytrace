@@ -128,7 +128,7 @@ it('fails closed on mistyped maintenance previews', async () => {
 it('guides agents without configuring the store and rejects unknown subcommands', async () => {
   const text = await captureCli(['agents', 'help']);
   assert.equal(text.code, 0);
-  for (const name of ['Claude Code', 'Codex', 'Antigravity', 'bootstrap', '--no-agents', 'sync.outbox'])
+  for (const name of ['Claude Code', 'Codex', 'Antigravity', ' setup ', 'cloud-init', '--no-agents', 'sync.outbox'])
     assert.ok(text.stdout.includes(name));
   assert.equal((await captureCli(['agents', '--help'])).stdout, text.stdout);
   const json = await captureCli(['agents', 'help', '--json']);
