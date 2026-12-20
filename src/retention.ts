@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { redactText } from './core/redaction.js';
 import path from 'node:path';
 import type { DaytracePaths } from './core/paths.js';
 import type { SessionRef } from './core/types.js';
@@ -103,6 +104,7 @@ export function retain(
     changed = 0,
     bytes = 0;
   const cursor = 'maintenance:cursor:' + action;
+  let nextCursor: string | undefined;
   const keys = [...refs.keys()].sort();
   const last = scheduled ? String(meta(store, cursor) ?? '') : '';
   const start = Math.max(
@@ -141,7 +143,7 @@ export function retain(
       remote.connect(expected ?? String(pinned));
     }
     checked++;
-    if (scheduled && !dryRun) put(store, cursor, ref);
+    nextCursor = ref;
     const raw = remote.read(ref)?.data;
     if (!raw) {
       skip('missing');
@@ -190,6 +192,8 @@ export function retain(
     }
     changed++;
   }
+  // Retry the same batch on failure or a concurrent edit.
+  if (scheduled && !dryRun && nextCursor && !skipped.conflict) put(store, cursor, nextCursor);
   return { action, dry_run: dryRun, checked, eligible, bytes, changed, skipped };
 }
 
@@ -200,11 +204,45 @@ export function dailyMaintenance(
   expected?: string,
   now = Date.now(),
 ) {
-  const key = 'maintenance:last';
-  if (Number(meta(store, key) ?? 0) > now - day) return;
-  const results = (['archive', 'gc'] as const).map((action) =>
-    retain(store, cache, remote, expected, action, false, now, true),
-  );
-  put(store, key, String(now));
-  return results;
+  // Share a lease across schedulers and agents without holding SQLite open
+  // in a write transaction during network requests. Expire after a crash.
+  const lease = String(now + 30 * 60_000);
+  const acquired = store.db
+    .prepare(
+      `INSERT INTO meta VALUES ('maintenance:lease',?)
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CAST(meta.value AS INTEGER)<=?`,
+    )
+    .run(lease, now);
+  if (!acquired.changes) return;
+  try {
+    const results: Array<ReturnType<typeof retain> | { action: string; changed?: number; error?: string }> =
+      [];
+    const month = new Date(now).toISOString().slice(0, 7);
+    for (const action of ['archive', 'gc', 'compact'] as const) {
+      const key = 'maintenance:last:' + action;
+      const last = meta(store, key);
+      if (
+        action === 'compact'
+          ? last === month
+          : Number(last ?? meta(store, 'maintenance:last') ?? 0) > now - day
+      )
+        continue;
+      try {
+        if (action === 'compact') {
+          compact(store);
+          put(store, key, month);
+          results.push({ action, changed: 1 });
+        } else {
+          const result = retain(store, cache, remote, expected, action, false, now, true);
+          if (!result.skipped.conflict) put(store, key, String(now));
+          results.push(result);
+        }
+      } catch (error) {
+        results.push({ action, error: redactText(String(error)) });
+      }
+    }
+    return results.length ? results : undefined;
+  } finally {
+    store.db.prepare("DELETE FROM meta WHERE key='maintenance:lease' AND value=?").run(lease);
+  }
 }

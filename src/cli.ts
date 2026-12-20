@@ -90,7 +90,7 @@ export function formatHelp(version: string): string {
     '  sync                Sync local events & catalog with <user>/daytrace-store',
     '  show <id> --transcript  Read a session or the latest session in a workstream',
     '',
-    '  capture [--root <dir>] [--no-agents]   Scan, distill and sync selected repositories',
+    '  capture [--root <dir>] [--no-agents] [--maintenance]   Sync and optionally run due maintenance',
     '  recent [--days N] [--repo ID] [--pull]',
     '  recall "<query>" [--ai-query]    Find repo, branch state, docs, and context from vague query',
     '  show <id>           Inspect workstream timeline',
@@ -302,7 +302,7 @@ async function handleScanCommand(
         )
       : undefined;
     const maintenance =
-      result && argv.includes('--scheduled') && argv.includes('--maintenance')
+      result && !skipAgents && argv.includes('--maintenance')
         ? dailyMaintenance(store, paths.transcriptCacheDir, destination(cfg).remote, result.repo)
         : undefined;
     if (maintenance && !jsonMode) io.stdout(JSON.stringify(maintenance) + '\n');

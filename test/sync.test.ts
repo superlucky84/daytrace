@@ -398,3 +398,34 @@ it('preserves concurrent remote edits and rejects an unexpected store', (t) => {
   files.set(ref, original);
   assert.equal(run().changed, 1);
 });
+
+it('retries failed maintenance independently and compacts once per UTC month', (t) => {
+  const { store, cache, add } = fixture(t),
+    { remote, state } = fake();
+  const ref = add('monthly', 'full');
+  sync(store, 'cloud', cache, repo, remote, now);
+  fs.utimesSync(path.join(cache, path.basename(ref)), now, now);
+  const end = Date.parse('2029-01-31T23:59:59Z');
+  const run = (at: number) => dailyMaintenance(store, cache, remote, repo, at);
+  store.db.prepare("INSERT INTO meta VALUES ('maintenance:lease',?)").run(String(end + 1));
+  assert.equal(run(end), undefined);
+  state.status = 403;
+  const failed = run(end + 1)!;
+  assert.ok(failed[0] && 'error' in failed[0] && failed[0].error);
+  assert.ok(failed[1] && 'error' in failed[1] && failed[1].error);
+  assert.equal(failed[2]?.action, 'compact');
+  state.status = -1;
+  assert.deepEqual(
+    run(end + 2)?.map((r) => [r.action, r.changed]),
+    [
+      ['archive', 1],
+      ['gc', 1],
+    ],
+  );
+  assert.equal(run(end + 3), undefined);
+  assert.deepEqual(
+    run(end + 1000)?.map((r) => r.action),
+    ['compact'],
+  );
+  assert.equal(run(end + 1001), undefined);
+});

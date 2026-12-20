@@ -94,8 +94,16 @@ daytrace archive --dry-run
 
 * `gc` evicts local transcript copies after 90 days of inactivity only when the private store has an identical copy. Use `daytrace show ID --transcript` online to restore one. Offline access to evicted conversations requires a previous restore.
 * `archive` moves distilled conversations inactive for two years into `archives/YYYY/` in the private store. A verified pointer at the original path preserves lookup by ID. Git history remains intact and remote repository size can grow.
-* `compact` rebuilds local full-text search and vacuums SQLite. Run it manually when the database is idle and temporary disk space is available.
+* `compact` rebuilds local full-text search and vacuums SQLite. It requires temporary disk space and can also be run manually while the database is idle.
 
 Maintenance keeps summaries, decisions, checkpoints, Git events, document locations and Outbox data indefinitely. Only known full-policy sessions qualify. Pending uploads and unfinished summaries are protected. New local summary batches are queued only with an AI provider configured.
 
-On macOS, opt in with `daytrace schedule install --interval 10m --maintenance`. After successful scheduled capture, maintenance checks up to 25 remote candidates per operation once per day. Reinstall the schedule without `--maintenance` to disable cleanup. For an external scheduler use `daytrace capture --scheduled --maintenance` with registered workspaces.
+### Automatic maintenance from an agent
+
+After upgrading all clients, refresh managed skills with `daytrace skill install`. Codex, Claude Code and Antigravity use `daytrace capture --root . --maintenance --json` when completing an authorized task. No scheduler is required. If session export is disallowed, the skill uses `--no-agents` and skips automatic maintenance. A plain `capture` without `--maintenance` also skips it.
+
+After sync succeeds, archive and gc each check up to 25 eligible remote candidates every 24 hours. Compact runs on the first eligible capture of each UTC calendar month. The CLI shares these timestamps across agents and scheduled runs using the same `DAYTRACE_HOME`. A fresh VM with an empty database has its own schedule. Maintenance covers the local database and known eligible sessions across the store, even when capture targets a single root.
+
+Check the JSON `maintenance` array for per-job errors. Successful sync remains successful when a maintenance job fails. The next eligible capture retries failed jobs. Abrupt termination can delay maintenance until the next capture and a stale lock expires after 30 minutes.
+
+For unattended runs on macOS, use `daytrace schedule install --interval 10m --maintenance`. Reinstall without `--maintenance` to disable the scheduler's cleanup. External schedulers can run `daytrace capture --scheduled --maintenance` with registered workspaces.

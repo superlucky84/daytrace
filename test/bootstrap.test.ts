@@ -52,6 +52,8 @@ esac
     assert.match(body, /personal\/memory/);
     for (const command of ['recent', 'recall', 'checkpoint', 'capture'])
       assert.ok(body.includes('daytrace ' + command));
+    assert.match(body, /capture --root \. --maintenance --json/);
+    assert.match(body, /capture --root \. --no-agents --json/);
     assert.doesNotMatch(body, /scoped|untrusted/);
   }
   assert.deepEqual(run(['bootstrap']).installed, installed);

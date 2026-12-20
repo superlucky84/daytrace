@@ -187,6 +187,14 @@ esac
   }
   run(['init', '--root', repo, '--ai-provider', 'codex']);
   assert.ok(run(['capture', '--fast']).sync.writes > 0);
+  assert.equal(run(['capture', '--no-agents', '--maintenance']).maintenance, undefined);
+  const capture = ['capture', '--root', '.', '--maintenance', '--fast'];
+  assert.deepEqual(
+    run(capture).maintenance.map((job: { action: string }) => job.action),
+    ['archive', 'gc', 'compact'],
+  );
+  assert.equal(run(capture).maintenance, undefined);
+  assert.equal(run(['capture', '--scheduled', '--maintenance']).maintenance, undefined);
   assert.equal(run(['recent', '--fast']).results.length, 1);
   const checkpoint = run(['checkpoint', '재시도 결정 PASSWORD=shouldnotappear']);
   assert.doesNotMatch(JSON.stringify(checkpoint), /shouldnotappear/);

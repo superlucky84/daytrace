@@ -1,6 +1,6 @@
 # daytrace — 구현 계획
 
-- 상태: Phase 8 장기 보존 자동 검증 완료, Phase 7 실환경 검증 예정
+- 상태: Phase 8.1 에이전트 유지 관리 자동 검증 완료, Phase 7 실환경 검증 예정
 - 갱신일: 2026-12-20
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -260,8 +260,17 @@ Files:
 - `test/cli.test.ts`, `test/sync.test.ts` (modified)
 - `README.md`, `docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/IMPLEMENT.md`, `docs/MANUAL_TEST_CHECKLIST.md` (modified)
 
+## Phase 8.1 — 에이전트 자동 관리
+
+- 공통 스킬에서 동기화 성공 후 주기별 유지 관리 실행, 실패 재시도 및 중복 방지 검증.
+
+Files:
+- `src/cli.ts`, `src/retention.ts`, `src/skills/install.ts` (modified)
+- `test/bootstrap.test.ts`, `test/phase5.test.ts`, `test/sync.test.ts` (modified)
+- `README.md`, `docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/MANUAL_TEST_CHECKLIST.md`, `docs/IMPLEMENT.md` (modified)
+
 ## 현재 인계
 
-- Phase 6 `c0b358b` 기준으로 Phase 8 구현과 자동 검증을 마쳤다. Node 24에서 `npm run check` 60개 테스트 통과.
+- Phase 8 `6cde33d` 기준으로 Phase 8.1 구현과 자동 검증을 마쳤다. Node 24에서 `npm run check` 61개 테스트 통과.
 - 다음 단계는 Phase 7 실환경 통합 검증이다. 실제 macOS 주기 실행과 외부 AI 인증, 별도 비공개 저장소를 사용한 복원은 수동 검증 대상으로 남는다.
 - 운영 저장소에서 보관을 시작하기 전에 모든 기기의 CLI를 업데이트한다.
