@@ -1,4 +1,4 @@
-import { provider } from './ai/provider.js';
+import { provider, type Model } from './ai/provider.js';
 import { summarize } from './ai/pipeline.js';
 import { query } from './ai/commands.js';
 import { schedule } from './skills/schedule.js';
@@ -89,12 +89,12 @@ export function formatHelp(version: string): string {
     '',
     '  capture [--root <dir>] [--no-agents]   Scan, distill and sync selected repositories',
     '  recent [--days N] [--repo ID] [--pull]',
-    '  recall "<query>"    Find repo, branch state, docs, and context from vague query',
+    '  recall "<query>" [--ai-query]    Find repo, branch state, docs, and context from vague query',
     '  show <id>           Inspect workstream timeline',
     '  checkpoint "<note>" Record explicit decision or handoff note',
     '  brief               Summarize active workstreams & open items',
     '  report [--since 7d] [--format standup|weekly|retro]',
-    '  schedule install|uninstall  Manage macOS launchd capture',
+    '  schedule install [--interval 10m] | uninstall  Manage macOS launchd capture',
     '',
     '  --fast              Skip AI and automatic remote refresh',
     'Global flags:',
@@ -143,6 +143,18 @@ function emitError(
     io.stderr(`daytrace: ${message}\n`);
   }
   return 1;
+}
+
+function diagnosticsFor(store: DaytraceStore, model?: Model) {
+  const reasons = new Set<string>();
+  if (model)
+    model.fallback = (reason) => {
+      reasons.add(reason);
+      store.db
+        .prepare("INSERT OR REPLACE INTO meta VALUES ('last_ai_fallback',?)")
+        .run(JSON.stringify({ reason, at: new Date().toISOString() }));
+    };
+  return reasons;
 }
 
 async function handleScanCommand(
@@ -240,6 +252,7 @@ async function handleScanCommand(
 
   const store = new DaytraceStore(paths.dbPath);
   try {
+    const reasons = diagnosticsFor(store, model);
     const repos = scanWorkspaces({
       store,
       workspaces,
@@ -248,6 +261,7 @@ async function handleScanCommand(
       enableGhPrLookup: enableGhPr,
     });
 
+    store.applyPolicies(machineId, [...workspaces, ...(cfg.workspaces ?? [])]);
     const scope = capture ? new Set(repos.map((r) => r.repo_id)) : undefined;
     const agents: AgentLogsScanResult | null = skipAgents
       ? null
@@ -269,14 +283,22 @@ async function handleScanCommand(
       scope,
     );
     const result = capture
-      ? handleRemoteSync(cfg, store, machineId, paths.transcriptCacheDir, workspaces, scope, skipAgents)
+      ? handleRemoteSync(
+          cfg,
+          store,
+          machineId,
+          paths.transcriptCacheDir,
+          [...workspaces, ...(cfg.workspaces ?? [])],
+          scope,
+          skipAgents,
+        )
       : undefined;
     if (jsonMode) {
       io.stdout(
         JSON.stringify({
           ok: true,
           command: capture ? 'capture' : 'scan',
-          ai,
+          ai: { ...ai, fallbacks: [...reasons] },
           sync: result,
           machine_id: machineId,
           env,
@@ -286,6 +308,7 @@ async function handleScanCommand(
         }) + '\n',
       );
     } else {
+      if (reasons.size) io.stderr('AI fallback: ' + [...reasons].join(', ') + '\n');
       if (ai.failed) io.stderr(`AI summaries pending retry: ${ai.failed}\n`);
       if (result)
         io.stdout(
@@ -373,7 +396,9 @@ function handleRemote(command: string, args: readonly string[], json: boolean, i
     });
   }
   if (command === 'schedule') {
-    const result = schedule(args[0] ?? '', !!existing.workspaces?.length);
+    const interval = parseFlagValues(args, '--interval');
+    if (interval.error) throw new Error(interval.error);
+    const result = schedule(args[0] ?? '', !!existing.workspaces?.length, interval.values[0]);
     if (json) return print(result);
     io.stdout('launchd ' + result.action + ' · ' + result.file + '\n');
     return 0;
@@ -463,6 +488,7 @@ function handleRemote(command: string, args: readonly string[], json: boolean, i
   try {
     if (MEMORY.includes(command) && !(command === 'show' && args.includes('--transcript'))) {
       const env = detectEnvKind();
+      store.applyPolicies(resolveOrCreateMachineId(paths), existing.workspaces ?? []);
       const fast = args.includes('--fast');
       let warning: string | undefined;
       if (
@@ -476,15 +502,11 @@ function handleRemote(command: string, args: readonly string[], json: boolean, i
           warning = 'Using cached records: ' + String(err);
         }
       }
-      const result = query(
-        store,
-        resolveOrCreateMachineId(paths),
-        env,
-        command,
-        args,
-        provider(existing.ai_provider, env, fast),
-      );
-      if (json) return print({ command, ...result.data, warning });
+      const model = provider(existing.ai_provider, env, fast);
+      const reasons = diagnosticsFor(store, model);
+      const result = query(store, resolveOrCreateMachineId(paths), env, command, args, model);
+      if (json) return print({ command, ...result.data, warning, ai_fallbacks: [...reasons] });
+      if (reasons.size) io.stderr('AI fallback: ' + [...reasons].join(', ') + '\n');
       if (warning) io.stderr(warning + '\n');
       io.stdout(result.human + '\n');
       return 0;
@@ -495,7 +517,13 @@ function handleRemote(command: string, args: readonly string[], json: boolean, i
         path.join(defaultCodexHome(), 'sessions'),
         ...defaultAntigravityRoots(),
       ].map((dir) => ({ path: dir, exists: fs.existsSync(dir) }));
-      const diagnostics = { logs, outbox: store.listOutbox().length };
+      const last = store.db.prepare("SELECT value FROM meta WHERE key='last_ai_fallback'").get();
+      const diagnostics = {
+        ai_provider: existing.ai_provider ?? null,
+        last_ai_fallback: last ? JSON.parse(String(last.value)) : null,
+        logs,
+        outbox: store.listOutbox().length,
+      };
       try {
         const info = remote.connect(expected);
         if (info.permissions?.push === false) throw new Error('No push permission');

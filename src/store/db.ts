@@ -1,3 +1,5 @@
+import type { SyncPolicy, WorkspaceRootConfig } from '../core/types.js';
+import { effectivePolicies } from '../core/policy.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -61,6 +63,12 @@ const SCHEMA_SQL = `
   );
   CREATE INDEX IF NOT EXISTS idx_workstreams_activity ON workstreams(last_activity_at DESC);
 
+  CREATE TABLE IF NOT EXISTS summary_batches(seq INTEGER PRIMARY KEY AUTOINCREMENT,ref TEXT NOT NULL,turns TEXT NOT NULL);
+  CREATE INDEX IF NOT EXISTS batch_ref ON summary_batches(ref,seq);
+  CREATE TABLE IF NOT EXISTS session_links(
+    provider TEXT, session_id TEXT, workstream_id TEXT,
+    PRIMARY KEY(provider,session_id)
+  );
   CREATE VIRTUAL TABLE IF NOT EXISTS workstreams_fts USING fts5(
     workstream_id UNINDEXED,
     title,
@@ -113,7 +121,7 @@ function workstreamIndexFields(ws: Workstream): {
   docsText: string;
 } {
   return {
-    tagsText: [...ws.tags,...(ws.decisions??[]),...ws.open_items].join(' '),
+    tagsText: [...ws.tags, ...(ws.decisions ?? []), ...ws.open_items].join(' '),
     reposText: ws.repos.join(' '),
     branchesText: ws.branches.map((b) => b.name).join(' '),
     docsText: ws.docs.map((d) => d.rel_path).join(' '),
@@ -136,9 +144,13 @@ export class DaytraceStore {
     }
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.db.exec(SCHEMA_SQL);
-    this.db
-      .prepare(`INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1')`)
-      .run();
+    if (!this.db.prepare("SELECT 1 FROM meta WHERE key='links_v1'").get()) {
+      this.db.exec(`INSERT OR IGNORE INTO session_links
+        SELECT json_extract(s.value,'$.provider'),json_extract(s.value,'$.session_id'),w.workstream_id
+        FROM workstreams w,json_each(w.payload_json,'$.sessions') s ORDER BY w.last_activity_at DESC;
+        INSERT OR IGNORE INTO meta VALUES('links_v1','1');`);
+    }
+    this.db.prepare(`INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1')`).run();
   }
 
   close(): void {
@@ -255,9 +267,13 @@ export class DaytraceStore {
         return merged;
       }
 
+      const link = this.db.prepare('INSERT OR REPLACE INTO session_links VALUES(?,?,?)');
+      for (const session of merged.sessions)
+        link.run(session.provider, session.session_id, merged.workstream_id);
       const idx = workstreamIndexFields(merged);
       this.db
-        .prepare(`
+        .prepare(
+          `
           INSERT INTO workstreams (
             workstream_id, title, status, summary,
             tags_text, repos_text, branches_text, docs_text,
@@ -273,7 +289,8 @@ export class DaytraceStore {
             docs_text = excluded.docs_text,
             last_activity_at = excluded.last_activity_at,
             payload_json = excluded.payload_json
-        `)
+        `,
+        )
         .run(
           merged.workstream_id,
           merged.title,
@@ -287,16 +304,16 @@ export class DaytraceStore {
           mergedJson,
         );
 
-      this.db
-        .prepare('DELETE FROM workstreams_fts WHERE workstream_id = ?')
-        .run(merged.workstream_id);
+      this.db.prepare('DELETE FROM workstreams_fts WHERE workstream_id = ?').run(merged.workstream_id);
 
       this.db
-        .prepare(`
+        .prepare(
+          `
           INSERT INTO workstreams_fts (
             workstream_id, title, summary, tags_text, repos_text, branches_text, docs_text
           ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        `)
+        `,
+        )
         .run(
           merged.workstream_id,
           merged.title,
@@ -315,6 +332,37 @@ export class DaytraceStore {
     }
   }
 
+  blockedSession(provider: string, id: string) {
+    return !!this.db
+      .prepare('SELECT 1 FROM meta WHERE key=?')
+      .get('blocked:' + JSON.stringify([provider, id]));
+  }
+
+  sessionWorkstream(provider: string, id: string) {
+    const row = this.db
+      .prepare('SELECT workstream_id FROM session_links WHERE provider=? AND session_id=?')
+      .get(provider, id);
+    return row ? this.getWorkstream(String(row.workstream_id)) : null;
+  }
+
+  filteredWorkstreams(since: number, active: boolean, repo?: string) {
+    const query = active ? "status='active'" : 'last_activity_at>=?';
+    const whereRepo = repo
+      ? " AND EXISTS (SELECT 1 FROM json_each(payload_json,'$.repos') WHERE value=?)"
+      : '';
+    return this.db
+      .prepare(
+        'SELECT payload_json FROM workstreams WHERE ' + query + whereRepo + ' ORDER BY last_activity_at DESC',
+      )
+      .all(...(active ? [] : [since]), ...(repo ? [repo] : []))
+      .map((r) => JSON.parse(String(r.payload_json)) as Workstream);
+  }
+
+  private policies?: Map<string, SyncPolicy>;
+  applyPolicies(machine: string, roots: WorkspaceRootConfig[]) {
+    this.policies = effectivePolicies(this, machine, roots);
+  }
+
   listWorkstreams(limit: number = 50): Workstream[] {
     const rows = this.db
       .prepare('SELECT payload_json FROM workstreams ORDER BY last_activity_at DESC LIMIT ?')
@@ -328,13 +376,15 @@ export class DaytraceStore {
 
   setMachinePath(record: MachinePathRecord): void {
     this.db
-      .prepare(`
+      .prepare(
+        `
         INSERT INTO machine_paths (machine_id, repo_id, local_path, updated_at)
         VALUES (?, ?, ?, ?)
         ON CONFLICT(machine_id, repo_id) DO UPDATE SET
           local_path = excluded.local_path,
           updated_at = excluded.updated_at
-      `)
+      `,
+      )
       .run(record.machine_id, record.repo_id, record.local_path, record.updated_at);
   }
 
@@ -358,22 +408,25 @@ export class DaytraceStore {
 
   setRepoPolicy(record: RepoPolicyRecord): void {
     this.db
-      .prepare(`
+      .prepare(
+        `
         INSERT INTO repo_policies (repo_id, profile, policy, updated_at)
         VALUES (?, ?, ?, ?)
         ON CONFLICT(repo_id) DO UPDATE SET
           profile = excluded.profile,
           policy = excluded.policy,
           updated_at = excluded.updated_at
-      `)
+      `,
+      )
       .run(record.repo_id, record.profile, record.policy, record.updated_at);
   }
 
   getRepoPolicy(repoId: string): RepoPolicyRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM repo_policies WHERE repo_id = ?')
-      .get(repoId) as RepoPolicyRecord | undefined;
-    return row ?? null;
+    const row = this.db.prepare('SELECT * FROM repo_policies WHERE repo_id = ?').get(repoId) as
+      | RepoPolicyRecord
+      | undefined;
+    const policy = this.policies?.get(repoId);
+    return row && policy ? { ...row, policy } : (row ?? null);
   }
 
   listRepoPolicies(): RepoPolicyRecord[] {
@@ -383,9 +436,7 @@ export class DaytraceStore {
   }
 
   getScanCursor(filePath: string): ScanCursorRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM scan_cursors WHERE file_path = ?')
-      .get(filePath) as
+    const row = this.db.prepare('SELECT * FROM scan_cursors WHERE file_path = ?').get(filePath) as
       | {
           file_path: string;
           inode: string;
@@ -406,7 +457,8 @@ export class DaytraceStore {
 
   setScanCursor(cursor: ScanCursorRecord): void {
     this.db
-      .prepare(`
+      .prepare(
+        `
         INSERT INTO scan_cursors (file_path, inode, byte_offset, mtime_ms, meta_json)
         VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(file_path) DO UPDATE SET
@@ -414,7 +466,8 @@ export class DaytraceStore {
           byte_offset = excluded.byte_offset,
           mtime_ms = excluded.mtime_ms,
           meta_json = excluded.meta_json
-      `)
+      `,
+      )
       .run(
         cursor.file_path,
         cursor.inode,
@@ -426,28 +479,21 @@ export class DaytraceStore {
 
   enqueueOutbox(item: OutboxItem): void {
     this.db
-      .prepare(`
+      .prepare(
+        `
         INSERT INTO outbox (id, kind, payload_json, created_at, retry_count, last_error)
         VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           payload_json = excluded.payload_json,
           retry_count = excluded.retry_count,
           last_error = excluded.last_error
-      `)
-      .run(
-        item.id,
-        item.kind,
-        item.payload_json,
-        item.created_at,
-        item.retry_count,
-        item.last_error ?? null,
-      );
+      `,
+      )
+      .run(item.id, item.kind, item.payload_json, item.created_at, item.retry_count, item.last_error ?? null);
   }
 
   listOutbox(): OutboxItem[] {
-    const rows = this.db
-      .prepare('SELECT * FROM outbox ORDER BY created_at ASC')
-      .all() as unknown as Array<{
+    const rows = this.db.prepare('SELECT * FROM outbox ORDER BY created_at ASC').all() as unknown as Array<{
       id: string;
       kind: OutboxItem['kind'];
       payload_json: string;

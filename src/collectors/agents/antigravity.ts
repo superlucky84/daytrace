@@ -3,11 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ScanCursorRecord } from '../../core/types.js';
 import type { ParseAgentFileResult } from './claude.js';
-import {
-  measureDroppedBytes,
-  truncateAndRedact,
-  type DistilledTurn,
-} from './distiller.js';
+import { measureDroppedBytes, truncateAndRedact, type DistilledTurn } from './distiller.js';
 import { streamIncrementalJsonl, validCursor } from './stream.js';
 
 /**
@@ -98,12 +94,9 @@ export async function parseAntigravityLogFile(
     typeof prevCursor?.meta_json.session_id === 'string'
       ? prevCursor.meta_json.session_id
       : inferAntigravityConversationId(filePath);
-  let cwd =
-    typeof prevCursor?.meta_json.cwd === 'string' ? prevCursor.meta_json.cwd : undefined;
+  let cwd = typeof prevCursor?.meta_json.cwd === 'string' ? prevCursor.meta_json.cwd : undefined;
   let startedAt =
-    typeof prevCursor?.meta_json.started_at === 'string'
-      ? prevCursor.meta_json.started_at
-      : undefined;
+    typeof prevCursor?.meta_json.started_at === 'string' ? prevCursor.meta_json.started_at : undefined;
   let lastTs = startedAt;
   let firstUserPrompt =
     typeof prevCursor?.meta_json.first_user_prompt === 'string'
@@ -114,6 +107,10 @@ export async function parseAntigravityLogFile(
   const turns: DistilledTurn[] = [];
   const touchedFiles = new Set<string>();
 
+  const contexts = new Set<string>(
+    Array.isArray(prevCursor?.meta_json.contexts) ? prevCursor.meta_json.contexts : [],
+  );
+  if (cwd) contexts.add(cwd);
   const streamRes = await streamIncrementalJsonl(filePath, original, (rec) => {
     const ts = typeof rec.timestamp === 'string' ? rec.timestamp : undefined;
     if (ts) {
@@ -134,8 +131,7 @@ export async function parseAntigravityLogFile(
         if (!tcRaw || typeof tcRaw !== 'object') continue;
         const tc = tcRaw as Record<string, unknown>;
         const name = typeof tc.name === 'string' ? tc.name : 'tool';
-        const args =
-          tc.args && typeof tc.args === 'object' ? (tc.args as Record<string, unknown>) : {};
+        const args = tc.args && typeof tc.args === 'object' ? (tc.args as Record<string, unknown>) : {};
         const argCwd = typeof args.Cwd === 'string' ? args.Cwd.trim() : undefined;
         const targetFile =
           typeof args.TargetFile === 'string'
@@ -143,9 +139,13 @@ export async function parseAntigravityLogFile(
             : typeof args.AbsolutePath === 'string'
               ? args.AbsolutePath.trim()
               : undefined;
-        const cmd = typeof args.CommandLine === 'string' ? truncateAndRedact(args.CommandLine, 160) : undefined;
+        const cmd =
+          typeof args.CommandLine === 'string' ? truncateAndRedact(args.CommandLine, 160) : undefined;
 
-        if (argCwd && !cwd) cwd = argCwd;
+        if (argCwd) {
+          contexts.add(argCwd);
+          cwd = argCwd;
+        }
         if (targetFile) {
           touchedFiles.add(targetFile);
           if (!cwd && path.isAbsolute(targetFile)) {
@@ -160,11 +160,7 @@ export async function parseAntigravityLogFile(
         });
       }
 
-      if (
-        typeof rec.content === 'string' &&
-        rec.content.trim() &&
-        toolCalls.length === 0
-      ) {
+      if (typeof rec.content === 'string' && rec.content.trim() && toolCalls.length === 0) {
         const clean = truncateAndRedact(rec.content);
         lastAssistantReply = clean;
         turns.push({ role: 'assistant', ts, text: clean });
@@ -184,6 +180,7 @@ export async function parseAntigravityLogFile(
 
   streamRes.nextCursor.meta_json = {
     ...streamRes.nextCursor.meta_json,
+    contexts: [...contexts],
     provider: 'antigravity',
     session_id: sessionId,
     cwd,

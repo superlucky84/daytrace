@@ -12,7 +12,7 @@ function argumentsFor(args: readonly string[]) {
   const text: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    if (['--json', '--fast', '--pull'].includes(a)) continue;
+    if (['--json', '--fast', '--pull', '--ai-query'].includes(a)) continue;
     if (!a.startsWith('--')) {
       text.push(a);
       continue;
@@ -149,7 +149,13 @@ export function query(
   }
   if (command === 'recall') {
     if (!text) throw new Error('Provide a recall query');
-    const { mode, matches } = recall(store, text, model);
+    const current = store
+      .listMachinePaths(machine)
+      .filter((p) => process.cwd() === p.local_path || process.cwd().startsWith(p.local_path + path.sep))
+      .sort((a, b) => b.local_path.length - a.local_path.length)[0];
+    const enabled =
+      args.includes('--ai-query') && current && store.getRepoPolicy(current.repo_id)?.policy === 'full';
+    const { mode, matches } = recall(store, text, enabled ? model : undefined, !!enabled);
     return {
       data: { mode, results: matches.map(locate) },
       human: matches.map(render).join('\n\n') || 'No matches',
@@ -160,13 +166,7 @@ export function query(
   if (!/^[1-9]\d{0,4}d$/.test(since)) throw new Error('Use --days N or --since 7d');
   const cutoff = Date.now() - Number(since.slice(0, -1)) * DAY;
   const repo = params.get('--repo');
-  const items = store
-    .listWorkstreams(-1)
-    .filter(
-      (w) =>
-        (!repo || w.repos.includes(repo)) &&
-        (command === 'brief' ? w.status === 'active' : w.last_activity_at >= cutoff),
-    );
+  const items = store.filteredWorkstreams(cutoff, command === 'brief', repo);
   if (command === 'recent')
     return {
       data: { results: items.map(locate) },

@@ -214,3 +214,86 @@ it('capture --no-agents does not upload existing session records', (t) => {
   sync(store, 'cloud', cache, repo, remote, now, [], new Set(['selected']), true);
   assert.equal(files.size, 0);
 });
+
+import { scanAgentLogs } from '../src/index.js';
+for (const incremental of [true, false])
+  it('blocks a mixed Claude conversation, incremental=' + incremental, async (t) => {
+    const { store, cache } = fixture(t);
+    const { files, remote } = fake();
+    for (const repo_id of ['A', 'B']) {
+      store.setMachinePath({
+        repo_id,
+        machine_id: 'cloud',
+        local_path: cache + '/' + repo_id,
+        updated_at: 1,
+      });
+      store.setRepoPolicy({
+        repo_id,
+        profile: 'personal',
+        policy: repo_id === 'A' ? 'local-only' : 'full',
+        updated_at: 1,
+      });
+    }
+    fs.mkdirSync(cache + '/projects');
+    const log = cache + '/projects/log.jsonl';
+    const append = (id: string) =>
+      fs.appendFileSync(
+        log,
+        JSON.stringify({
+          sessionId: 's',
+          cwd: cache + '/' + id,
+          type: 'user',
+          timestamp: now.toISOString(),
+          message: { content: 'private-' + id },
+        }) + '\n',
+      );
+    const scan = () =>
+      scanAgentLogs({
+        store,
+        transcriptCacheDir: cache,
+        machineId: 'cloud',
+        env: 'local',
+        claudeRoot: cache,
+        codexHome: cache,
+        antigravityRoots: [],
+        wmuxDbPath: cache + '/none',
+      });
+    append('A');
+    if (incremental) await scan();
+    append('B');
+    await scan();
+    sync(store, 'cloud', cache, repo, remote, now, [], new Set(['B']));
+    assert.equal(files.size, 0);
+  });
+it('keeps outstanding events and catalog when only another repo succeeds', (t) => {
+  const { store, cache, add } = fixture(t);
+  const { remote, state, files } = fake();
+  add('A', 'full');
+  add('B', 'full');
+  const run = (id: string) => sync(store, 'cloud', cache, repo, remote, now, [], new Set([id]));
+  state.status = 403;
+  assert.throws(() => run('A'));
+  state.status = -1;
+  assert.equal(run('B').outbox, 3);
+  assert.doesNotMatch(files.get('workstreams.json')!.toString(), /codex-A/);
+  assert.equal(run('A').outbox, 0);
+});
+it('keeps independent checkpoints when skipping agent-derived fields', (t) => {
+  const { store, cache, add } = fixture(t);
+  const { remote, files } = fake();
+  add('r', 'full');
+  store.upsertEvents([
+    withEventId({
+      machine_id: 'cloud',
+      repo_id: 'r',
+      kind: 'checkpoint',
+      env: 'cloud',
+      ts: now.toISOString(),
+      summary: 'approved note',
+      refs: { workstream_id: 'r' },
+    }),
+  ]);
+  sync(store, 'cloud', cache, repo, remote, now, [], new Set(['r']), true);
+  assert.match(files.get('workstreams.json')!.toString(), /approved note/);
+  assert.doesNotMatch(files.get('workstreams.json')!.toString(), /codex/);
+});

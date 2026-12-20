@@ -1,4 +1,4 @@
-import { resolveEffectivePolicy } from '../collectors/workspace.js';
+import { effectivePolicies, stricter } from '../core/policy.js';
 import { ArchiveOutbox } from './outbox.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -62,11 +62,6 @@ function parseEvents(data?: Buffer) {
   return result.events;
 }
 
-function stricter(a: SyncPolicy = 'full', b: SyncPolicy = 'full'): SyncPolicy {
-  if (a === 'local-only' || b === 'local-only') return 'local-only';
-  return a === 'full' && b === 'full' ? 'full' : 'summary-only';
-}
-
 function plan(
   store: DaytraceStore,
   machine: string,
@@ -75,25 +70,21 @@ function plan(
   skipAgents = false,
 ) {
   if (!/^[\w-][\w.-]*$/.test(machine)) throw new Error('Invalid machine ID');
-  const policies = new Map(store.listRepoPolicies().map((r) => [r.repo_id, r.policy]));
-  // A newly restricted root takes effect even before the next scan.
-  const ordered = [...roots].sort((a, b) => b.path.length - a.path.length);
-  for (const entry of store.listMachinePaths(machine)) {
-    const root = ordered.find((r) => {
-      const relative = path.relative(r.path, entry.local_path);
-      return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
-    });
-    if (root)
-      policies.set(entry.repo_id, stricter(policies.get(entry.repo_id), resolveEffectivePolicy(root)));
-  }
+  const policies = effectivePolicies(store, machine, roots);
   const events = store.getEvents().filter((e) => e.machine_id === machine);
-  const restrictions = new Map<string, SyncPolicy>();
+  const restrictions = new Map<string, SyncPolicy>(
+    store.db
+      .prepare("SELECT key FROM meta WHERE key GLOB 'blocked:*'")
+      .all()
+      .map((r) => [String(r.key).slice(8), 'local-only']),
+  );
   const key = (s: Partial<SessionRef>) => JSON.stringify([s.provider, s.session_id]);
   for (const e of events) {
     if (!e.refs.session_id) continue;
     const k = key(e.refs);
     restrictions.set(k, stricter(restrictions.get(k), stricter(policies.get(e.repo_id), e.refs.sync_policy)));
   }
+  const checkpoints = new Map<string, DaytraceEvent[]>();
   const months = new Map<string, DaytraceEvent[]>();
   const archives = new Map<string, SessionRef>();
   for (const e of events) {
@@ -122,12 +113,35 @@ function plan(
             },
       ),
     );
+    const wsId = e.refs.workstream_id;
+    if (e.kind === 'checkpoint' && typeof wsId === 'string') {
+      const notes = checkpoints.get(wsId) ?? [];
+      notes.push(group[group.length - 1]!);
+      checkpoints.set(wsId, notes);
+    }
     months.set(file, group);
   }
 
   const workstreams = store.listWorkstreams(-1).flatMap((w) => {
     const repos = [...w.repos, ...w.docs.map((d) => d.repo_id), ...w.branches.map((b) => b.repo_id)];
-    if (skipAgents && w.sessions.length) return [];
+    if (skipAgents && w.sessions.length) {
+      // Build a card only from independent evidence. The original summary and
+      // title may both have been generated from private conversation turns.
+      const notes = checkpoints.get(w.workstream_id) ?? [];
+      if (!notes.length) return [];
+      w = {
+        ...w,
+        title: notes[0]!.summary.slice(0, 80),
+        summary: notes[0]!.summary,
+        decisions: notes.map((n) => n.summary),
+        last_activity_at: Date.parse(notes[0]!.ts),
+        tags: ['checkpoint'],
+        sessions: [],
+        open_items: [],
+        docs: [],
+        branches: [],
+      };
+    }
     if (scope && (!repos.length || repos.some((id) => !scope.has(id)))) return [];
     let policy: SyncPolicy = 'full';
     for (const repo of repos) policy = stricter(policy, policies.get(repo));
@@ -183,12 +197,39 @@ export function sync(
       store.removeOutbox(id);
     }
   }
-  const queue = (file: string, kind: OutboxItem['kind'], error?: string) => {
+  // Keep unsent members of shared monthly files and the catalog across scoped retries.
+  const members = new Map<string, string[]>();
+  for (const [file, group] of months)
+    members.set(
+      file,
+      group.map((e) => e.event_id),
+    );
+  members.set(
+    catalog,
+    workstreams.map((w) => w.workstream_id + (skipAgents ? ':filtered' : '')),
+  );
+  const outstanding = new Map<string, string[]>();
+  for (const [file, current] of members) {
+    const old = prior.get(prefix + file);
+    if (!old || !scope) continue;
+    const sent = new Set(current);
+    const ids: string[] = JSON.parse(old.payload_json).members ?? ['legacy-full-sync'];
+    outstanding.set(
+      file,
+      ids.filter(
+        (id) => !sent.has(id) && !(!skipAgents && id.endsWith(':filtered') && sent.has(id.slice(0, -9))),
+      ),
+    );
+  }
+  const queue = (file: string, kind: OutboxItem['kind'], error?: string, remainingOnly = false) => {
     const id = prefix + file;
     store.enqueueOutbox({
       id,
       kind,
-      payload_json: JSON.stringify({ file }),
+      payload_json: JSON.stringify({
+        file,
+        members: [...(outstanding.get(file) ?? []), ...(remainingOnly ? [] : (members.get(file) ?? []))],
+      }),
       created_at: Date.now(),
       retry_count: (prior.get(id)?.retry_count ?? 0) + Number(Boolean(error)),
       last_error: error,
@@ -200,7 +241,9 @@ export function sync(
   const done = (file: string, changed: boolean) => {
     if (changed) writes++;
     if (pending.get(file) === 'transcript') outbox.remove(prefix + file);
-    store.removeOutbox(prefix + file);
+    if (outstanding.get(file)?.length)
+      queue(file, prior.get(prefix + file)!.kind, prior.get(prefix + file)!.last_error, true);
+    else store.removeOutbox(prefix + file);
     pending.delete(file);
   };
   try {

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { redactText, redactUnknown } from '../core/redaction.js';
 import type { AgentProvider, EnvKind, Workstream } from '../core/types.js';
 
-export type Model = (prompt: string) => string;
+export type Model = ((prompt: string) => string) & { fallback?: (reason: string) => void };
 export const MAX_PROMPT = 16000;
 export const TOP_K = 12;
 const commands: Record<AgentProvider, string[]> = {
@@ -21,7 +21,7 @@ export function provider(name: AgentProvider | undefined, env: EnvKind, fast: bo
   // Do not multiply a timeout by the number of historical sessions.
   let remaining = 12;
   return (prompt) => {
-    if (remaining-- <= 0) throw new Error('Provider call limit reached');
+    if (remaining-- <= 0) throw new Error('call_limit');
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'daytrace-ai-'));
     try {
       const result = spawnSync(bin!, args, {
@@ -35,7 +35,8 @@ export function provider(name: AgentProvider | undefined, env: EnvKind, fast: bo
       });
       if (result.status !== 0) {
         remaining = 0;
-        throw new Error('Provider unavailable');
+        const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
+        throw new Error(code === 'ENOENT' ? 'cli_missing' : code === 'ETIMEDOUT' ? 'timeout' : 'cli_failed');
       }
       return result.stdout;
     } finally {
@@ -73,12 +74,18 @@ export function ask(
     for (let size = 256; input.length + instruction.length > MAX_PROMPT && size >= 16; size /= 2) {
       input = JSON.stringify(clean, (_, value) => (typeof value === 'string' ? value.slice(0, size) : value));
     }
-    if (input.length + instruction.length > MAX_PROMPT) return;
+    if (input.length + instruction.length > MAX_PROMPT) throw new Error('input_limit');
     const raw = model(instruction + input);
     const parsed = JSON.parse(redactText(raw.trim().replace(/^```(?:json)?\s*|\s*```$/g, '')));
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
-  } catch {
-    /* Missing CLI, timeout or invalid output: callers retain local results. */
+    throw new Error('invalid_output');
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '';
+    model.fallback?.(
+      ['cli_missing', 'timeout', 'cli_failed', 'call_limit', 'input_limit'].includes(message)
+        ? message
+        : 'invalid_output',
+    );
   }
 }
 

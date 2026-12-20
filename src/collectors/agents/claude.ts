@@ -79,13 +79,10 @@ export async function parseClaudeLogFile(
     typeof prevCursor?.meta_json.session_id === 'string'
       ? prevCursor.meta_json.session_id
       : fallbackSessionId;
-  let branch=typeof prevCursor?.meta_json.branch==='string'?prevCursor.meta_json.branch:undefined;
-  let cwd =
-    typeof prevCursor?.meta_json.cwd === 'string' ? prevCursor.meta_json.cwd : undefined;
+  let branch = typeof prevCursor?.meta_json.branch === 'string' ? prevCursor.meta_json.branch : undefined;
+  let cwd = typeof prevCursor?.meta_json.cwd === 'string' ? prevCursor.meta_json.cwd : undefined;
   let startedAt =
-    typeof prevCursor?.meta_json.started_at === 'string'
-      ? prevCursor.meta_json.started_at
-      : undefined;
+    typeof prevCursor?.meta_json.started_at === 'string' ? prevCursor.meta_json.started_at : undefined;
   let lastTs = startedAt;
   let firstUserPrompt =
     typeof prevCursor?.meta_json.first_user_prompt === 'string'
@@ -96,24 +93,27 @@ export async function parseClaudeLogFile(
   const turns: DistilledTurn[] = [];
   const touchedFiles = new Set<string>();
 
+  const contexts = new Set<string>(
+    Array.isArray(prevCursor?.meta_json.contexts) ? prevCursor.meta_json.contexts : [],
+  );
+  if (cwd) contexts.add(cwd);
   const streamRes = await streamIncrementalJsonl(filePath, original, (rec) => {
     const ts = typeof rec.timestamp === 'string' ? rec.timestamp : undefined;
     if (ts) {
       if (!startedAt) startedAt = ts;
       lastTs = ts;
     }
-    if(typeof rec.gitBranch==='string' && rec.gitBranch.trim()) branch=rec.gitBranch.trim();
+    if (typeof rec.gitBranch === 'string' && rec.gitBranch.trim()) branch = rec.gitBranch.trim();
     if (typeof rec.sessionId === 'string' && rec.sessionId.trim()) {
       sessionId = rec.sessionId.trim();
     }
     if (typeof rec.cwd === 'string' && rec.cwd.trim()) {
       cwd = rec.cwd.trim();
+      contexts.add(cwd);
     }
 
     const msg =
-      rec.message && typeof rec.message === 'object'
-        ? (rec.message as Record<string, unknown>)
-        : undefined;
+      rec.message && typeof rec.message === 'object' ? (rec.message as Record<string, unknown>) : undefined;
 
     if (rec.type === 'user' && msg?.content !== undefined) {
       const content = msg.content;
@@ -150,6 +150,11 @@ export async function parseClaudeLogFile(
         } else if (b.type === 'tool_use') {
           const name = typeof b.name === 'string' ? b.name : 'tool';
           const target = extractToolTarget(b.input);
+          const input = b.input as Record<string, unknown> | undefined;
+          for (const key of ['cwd', 'workdir', 'target_file', 'notebook_path']) {
+            const value = input?.[key];
+            if (typeof value === 'string' && path.isAbsolute(value)) contexts.add(value);
+          }
           if (target && (b.input as Record<string, unknown> | undefined)?.file_path) {
             touchedFiles.add(String((b.input as Record<string, unknown>).file_path));
           } else if (target && (b.input as Record<string, unknown> | undefined)?.path) {
@@ -163,6 +168,7 @@ export async function parseClaudeLogFile(
 
   streamRes.nextCursor.meta_json = {
     ...streamRes.nextCursor.meta_json,
+    contexts: [...contexts],
     provider: 'claude',
     session_id: sessionId,
     cwd,

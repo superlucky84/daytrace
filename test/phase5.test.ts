@@ -254,3 +254,110 @@ it('registers, replaces and removes launchd jobs without a resident daemon', (t)
   assert.ok(!fs.existsSync(file));
   assert.equal(calls.filter((c) => c === 'bootout gui/501/io.daytrace.capture').length, 2);
 });
+
+import { intervalSeconds } from '../src/skills/schedule.js';
+it('finds older sessions and applies the configured policy before another scan', (t) => {
+  const { store, add, now } = fixture(t);
+  const session = { provider: 'claude' as const, session_id: 'first' };
+  add('legacy', { last_activity_at: now - 30 * DAY, sessions: [session] });
+  for (let i = 0; i < 205; i++) add('new' + i);
+  assert.equal(cluster(store, undefined, 'legacy', '', now, session)?.workstream_id, 'legacy');
+  store.applyPolicies('m', [{ path: '/local', profile: 'work', policy: 'local-only' }]);
+  let calls = 0;
+  const ai = () => {
+    calls++;
+    return '{}';
+  };
+  query(store, 'm', 'local', 'brief', [], ai);
+  query(store, 'm', 'local', 'recall', ['결제', '--ai-query'], ai);
+  assert.equal(calls, 0);
+  assert.equal(store.filteredWorkstreams(now - DAY, false, 'legacy').length, 0);
+});
+it('keeps raw queries out of model input and validates launch intervals', (t) => {
+  const { store, add } = fixture(t);
+  add('r');
+  let prompt = '';
+  const ai = (p: string) => {
+    prompt = p;
+    return '{"index":0}';
+  };
+  query(store, 'm', 'local', 'recall', ['결제 confidential'], ai);
+  assert.equal(prompt, '');
+  recall(store, '결제 confidential', ai);
+  assert.doesNotMatch(prompt, /confidential/);
+  assert.equal(intervalSeconds('15m'), 900);
+  assert.throws(() => intervalSeconds('0m'));
+  assert.match(plist('a', 'b', 'c', 'd', intervalSeconds('15m')), /900/);
+});
+it('keeps early decisions and resumes summary chunks after failure', (t) => {
+  const { store, add, now, dir } = fixture(t);
+  const s = { session_id: 'long', provider: 'codex' as const };
+  const turns = Array.from({ length: 70 }, (_, i) => ({ role: 'user' as const, text: 'turn-' + i }));
+  const { relRef } = writeDistilledTranscriptGz(dir, {
+    ...s,
+    turns,
+    touched_files: [],
+    schema_version: 1,
+    updated_at: new Date(now).toISOString(),
+  });
+  add('r', { sessions: [{ ...s, transcript_ref: relRef }] });
+  queueSummary(store, 'r', relRef, now, turns);
+  let count = 0;
+  const ai = (p: string) => {
+    count++;
+    if (count === 2) throw Error('offline');
+    return JSON.stringify({ summary: 'part', decisions: p.includes('turn-0') ? ['first'] : ['later'] });
+  };
+  assert.equal(summarize(store, dir, ai, true).failed, 1);
+  assert.equal(summarize(store, dir, ai, true).summarized, 2);
+  assert.deepEqual(store.getWorkstream('r')?.decisions, ['first', 'later']);
+  assert.equal(count, 4);
+});
+
+it('records safe AI diagnostics and applies changed root policy to CLI reports', (t) => {
+  const { dir } = fixture(t);
+  const home = path.join(dir, 'home');
+  const db = new DaytraceStore(path.join(home, 'daytrace.sqlite'));
+  db.setMachinePath({ machine_id: 'm', repo_id: 'r', local_path: dir, updated_at: 1 });
+  db.setRepoPolicy({ repo_id: 'r', policy: 'full', profile: 'personal', updated_at: 1 });
+  db.upsertWorkstream({
+    workstream_id: 's',
+    title: 's',
+    summary: 'private text',
+    status: 'active',
+    last_activity_at: Date.now(),
+    repos: ['r'],
+    branches: [],
+    docs: [],
+    sessions: [],
+    open_items: [],
+    tags: [],
+  });
+  db.close();
+  const cfg = (policy: string) =>
+    fs.writeFileSync(
+      path.join(home, 'config.json'),
+      JSON.stringify({
+        schema_version: 1,
+        machine_id: 'm',
+        ai_provider: 'claude',
+        workspaces: [{ path: dir, profile: 'personal', policy }],
+      }),
+    );
+  const run = (cmd: string) =>
+    JSON.parse(
+      execFileSync(process.execPath, ['bin/daytrace.js', cmd, '--json'], {
+        encoding: 'utf8',
+        env: { HOME: dir, DAYTRACE_HOME: home, PATH: dir, DAYTRACE_ENV: 'local' },
+      }),
+    );
+  cfg('local-only');
+  assert.deepEqual(run('brief').ai_fallbacks, []);
+  cfg('full');
+  assert.deepEqual(run('brief').ai_fallbacks, ['cli_missing']);
+  const status = spawnSync(process.execPath, ['bin/daytrace.js', 'doctor', '--json'], {
+    encoding: 'utf8',
+    env: { HOME: dir, DAYTRACE_HOME: home, PATH: dir },
+  });
+  assert.equal(JSON.parse(status.stdout).last_ai_fallback.reason, 'cli_missing');
+});

@@ -189,7 +189,9 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     const prevCursor = store.getScanCursor(target.filePath);
     let parsed: ParseAgentFileResult;
     try {
-      parsed = await target.parse(target.filePath, prevCursor);
+      const legacy = prevCursor && !Array.isArray(prevCursor.meta_json.contexts);
+      parsed = await target.parse(target.filePath, legacy ? null : prevCursor);
+      if (legacy) parsed.wasReset = true;
       if (parsed.delta && !parsed.wasReset && prevCursor) {
         const file = sanitizeTranscriptFilename(target.provider, parsed.delta.session_id);
         const cache = readDistilledTranscriptGz(path.join(transcriptCacheDir, file));
@@ -219,8 +221,31 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     delete parsed.nextCursor.meta_json.reset_pending;
     const delta = parsed.delta;
     const repoId = resolveSessionRepoId(delta.cwd, delta.touched_files, machinePaths);
+    const contexts = parsed.nextCursor.meta_json.contexts as string[];
+    const sources = new Set(contexts);
+    for (const file of delta.touched_files) {
+      if (path.isAbsolute(file)) sources.add(file);
+      else if (delta.cwd) sources.add(path.resolve(delta.cwd, file));
+    }
+    // Never assign every turn to the final cwd. Retain a local-only boundary
+    // across chunks, cache replays, different log files and interrupted writes.
+    const sid = JSON.stringify([delta.provider, delta.session_id]);
+    const oldRepo = store.db.prepare('SELECT value FROM meta WHERE key=?').get('origin:' + sid)?.value;
+    const ambiguous =
+      !sources.size ||
+      (oldRepo !== undefined && oldRepo !== repoId) ||
+      [...sources].some(
+        (source) =>
+          !path.isAbsolute(source) || matchPathToMachineRepo(source, machinePaths)?.repoId !== repoId,
+      );
+    if (ambiguous)
+      store.db.prepare("INSERT OR REPLACE INTO meta VALUES (?, 'local-only')").run('blocked:' + sid);
     if (options.allowedRepos && !options.allowedRepos.has(repoId)) continue;
-    const repoPolicy: SyncPolicy = store.getRepoPolicy(repoId)?.policy ?? 'full';
+    store.db.prepare('INSERT OR IGNORE INTO meta VALUES (?,?)').run('origin:' + sid, repoId);
+    const blocked = store.blockedSession(delta.provider, delta.session_id);
+    const repoPolicy: SyncPolicy = blocked
+      ? 'local-only'
+      : (store.getRepoPolicy(repoId)?.policy ?? 'local-only');
 
     const wmuxInfo = wmuxMap.get(delta.session_id);
     if (wmuxInfo) wmuxEnriched++;
@@ -267,15 +292,17 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
       }),
     );
 
-    const matchingWs = cluster(
-      store,
-      options.model,
-      repoId,
-      summaryText,
-      updatedMs,
-      { provider: delta.provider, session_id: delta.session_id },
-      mergedTranscript.branch,
-    );
+    const matchingWs = blocked
+      ? undefined
+      : cluster(
+          store,
+          repoPolicy === 'full' ? options.model : undefined,
+          repoId,
+          summaryText,
+          updatedMs,
+          { provider: delta.provider, session_id: delta.session_id },
+          mergedTranscript.branch,
+        );
     const wsId = workstreamIdForSession(repoId, delta.session_id, matchingWs?.workstream_id);
     const incoming: Workstream = {
       workstream_id: wsId,
@@ -302,7 +329,8 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
 
     try {
       store.upsertWorkstream(incoming);
-      if (repoPolicy === 'full' && env === 'local') queueSummary(store, wsId, written.relRef, updatedMs);
+      if (repoPolicy === 'full' && env === 'local')
+        queueSummary(store, wsId, written.relRef, updatedMs, delta.turns, parsed.wasReset);
       const result = store.upsertEvents(events);
       store.setScanCursor(parsed.nextCursor);
       store.db.exec('COMMIT');

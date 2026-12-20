@@ -3,11 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ScanCursorRecord } from '../../core/types.js';
 import type { ParseAgentFileResult } from './claude.js';
-import {
-  measureDroppedBytes,
-  truncateAndRedact,
-  type DistilledTurn,
-} from './distiller.js';
+import { measureDroppedBytes, truncateAndRedact, type DistilledTurn } from './distiller.js';
 import { streamIncrementalJsonl, validCursor } from './stream.js';
 
 export function defaultCodexHome(
@@ -55,7 +51,10 @@ function inferCodexSessionIdFromFilename(filePath: string): string {
   return uuidMatch?.[1] ?? base;
 }
 
-function extractPathsFromCodexArgs(rawArgs: unknown): { target?: string; files: string[] } {
+function extractPathsFromCodexArgs(
+  rawArgs: unknown,
+  contexts: Set<string>,
+): { target?: string; files: string[] } {
   const files: string[] = [];
   if (typeof rawArgs !== 'string' || !rawArgs.trim()) return { files };
 
@@ -64,6 +63,7 @@ function extractPathsFromCodexArgs(rawArgs: unknown): { target?: string; files: 
     for (const key of ['file_path', 'path', 'target_file', 'workdir']) {
       if (typeof parsed[key] === 'string' && parsed[key].trim()) {
         if (key !== 'workdir') files.push(parsed[key].trim());
+        else contexts.add(parsed[key].trim());
       }
     }
     if (typeof parsed.cmd === 'string' || typeof parsed.command === 'string') {
@@ -93,13 +93,10 @@ export async function parseCodexLogFile(
     typeof prevCursor?.meta_json.session_id === 'string'
       ? prevCursor.meta_json.session_id
       : inferCodexSessionIdFromFilename(filePath);
-  let branch=typeof prevCursor?.meta_json.branch==='string'?prevCursor.meta_json.branch:undefined;
-  let cwd =
-    typeof prevCursor?.meta_json.cwd === 'string' ? prevCursor.meta_json.cwd : undefined;
+  let branch = typeof prevCursor?.meta_json.branch === 'string' ? prevCursor.meta_json.branch : undefined;
+  let cwd = typeof prevCursor?.meta_json.cwd === 'string' ? prevCursor.meta_json.cwd : undefined;
   let startedAt =
-    typeof prevCursor?.meta_json.started_at === 'string'
-      ? prevCursor.meta_json.started_at
-      : undefined;
+    typeof prevCursor?.meta_json.started_at === 'string' ? prevCursor.meta_json.started_at : undefined;
   let lastTs = startedAt;
   let firstUserPrompt =
     typeof prevCursor?.meta_json.first_user_prompt === 'string'
@@ -111,6 +108,10 @@ export async function parseCodexLogFile(
   const touchedFiles = new Set<string>();
 
   let pendingReply = prevCursor?.meta_json.pending_reply;
+  const contexts = new Set<string>(
+    Array.isArray(prevCursor?.meta_json.contexts) ? prevCursor.meta_json.contexts : [],
+  );
+  if (cwd) contexts.add(cwd);
   const streamRes = await streamIncrementalJsonl(filePath, original, (rec) => {
     const ts = typeof rec.timestamp === 'string' ? rec.timestamp : undefined;
     if (ts) {
@@ -118,14 +119,16 @@ export async function parseCodexLogFile(
       lastTs = ts;
     }
     const payload =
-      rec.payload && typeof rec.payload === 'object'
-        ? (rec.payload as Record<string, unknown>)
-        : {};
+      rec.payload && typeof rec.payload === 'object' ? (rec.payload as Record<string, unknown>) : {};
 
     if (payload.type === 'user_message' || payload.type === 'task_started') pendingReply = undefined;
+    if (typeof payload.cwd === 'string' && payload.cwd.trim()) {
+      cwd = payload.cwd.trim();
+      contexts.add(cwd);
+    }
     if (rec.type === 'session_meta') {
-      const git=payload.git as {branch?:unknown}|undefined;
-      if(typeof git?.branch==='string' && git.branch.trim())branch=git.branch.trim();
+      const git = payload.git as { branch?: unknown } | undefined;
+      if (typeof git?.branch === 'string' && git.branch.trim()) branch = git.branch.trim();
       if (typeof payload.id === 'string' && payload.id.trim()) sessionId = payload.id.trim();
       if (typeof payload.cwd === 'string' && payload.cwd.trim()) cwd = payload.cwd.trim();
       if (typeof payload.timestamp === 'string' && !startedAt) startedAt = payload.timestamp;
@@ -162,13 +165,10 @@ export async function parseCodexLogFile(
     if (rec.type === 'response_item') {
       if (payload.type === 'function_call' || payload.type === 'custom_tool_call') {
         const name = typeof payload.name === 'string' ? payload.name : 'tool';
-        const { target, files } = extractPathsFromCodexArgs(payload.arguments ?? payload.input);
+        const { target, files } = extractPathsFromCodexArgs(payload.arguments ?? payload.input, contexts);
         for (const f of files) touchedFiles.add(f);
         turns.push({ role: 'tool_call', ts, name, target });
-      } else if (
-        payload.type === 'function_call_output' ||
-        payload.type === 'custom_tool_call_output'
-      ) {
+      } else if (payload.type === 'function_call_output' || payload.type === 'custom_tool_call_output') {
         turns.push({
           role: 'tool_result',
           ts,
@@ -180,6 +180,7 @@ export async function parseCodexLogFile(
 
   streamRes.nextCursor.meta_json = {
     ...streamRes.nextCursor.meta_json,
+    contexts: [...contexts],
     pending_reply: pendingReply,
     provider: 'codex',
     session_id: sessionId,

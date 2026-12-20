@@ -6,7 +6,11 @@ import { ask, card, strings, TOP_K, type Model } from './provider.js';
 
 export const DAY = 86400000;
 export function shareable(store: DaytraceStore, w: Workstream) {
-  return w.repos.length > 0 && w.repos.every((repo) => store.getRepoPolicy(repo)?.policy === 'full');
+  return (
+    !w.sessions.some((s) => store.blockedSession(s.provider, s.session_id)) &&
+    w.repos.length > 0 &&
+    w.repos.every((repo) => store.getRepoPolicy(repo)?.policy === 'full')
+  );
 }
 
 export function cluster(
@@ -18,17 +22,12 @@ export function cluster(
   session?: SessionRef,
   branch?: string,
 ) {
-  const candidates = store.listWorkstreams(200);
-  const previous =
-    session &&
-    candidates.find((w) =>
-      w.sessions.some((s) => s.provider === session.provider && s.session_id === session.session_id),
-    );
+  const previous = session && store.sessionWorkstream(session.provider, session.session_id);
   if (previous) return previous;
   if (repo === 'unmapped:local') return;
-  const active = candidates.filter(
-    (w) => w.status === 'active' && Math.abs(time - w.last_activity_at) <= 7 * DAY,
-  );
+  const active = store
+    .filteredWorkstreams(time - 7 * DAY, true)
+    .filter((w) => w.status === 'active' && Math.abs(time - w.last_activity_at) <= 7 * DAY);
   const same = active.filter((w) => w.repos.includes(repo));
   if (branch) {
     const exact = same.find((w) => w.branches.some((b) => b.repo_id === repo && b.name === branch));
@@ -51,11 +50,30 @@ export function cluster(
   return same.find((w) => !branch || !w.branches.length);
 }
 
-// A single pending entry per archive coalesces updates until idle or explicit capture.
-export function queueSummary(store: DaytraceStore, id: string, ref: string, updated: number) {
+// Retain bounded batches of distilled turns until a summary commits. The
+// archive is a rolling window, so its oldest turns can disappear before idle.
+export function queueSummary(
+  store: DaytraceStore,
+  id: string,
+  ref: string,
+  updated: number,
+  turns?: { role: string; text?: string; name?: string }[],
+  reset = false,
+) {
+  const key = 'summary:' + ref;
+  if (reset) store.db.prepare('DELETE FROM summary_batches WHERE ref=?').run(ref);
+  if (turns) {
+    const insert = store.db.prepare('INSERT INTO summary_batches(ref,turns) VALUES (?,?)');
+    for (let i = 0; i < turns.length; i += 32) {
+      const batch = turns
+        .slice(i, i + 32)
+        .map((t) => ({ role: t.role, text: t.text?.slice(0, 300), name: t.name?.slice(0, 60) }));
+      insert.run(ref, JSON.stringify(batch));
+    }
+  }
   store.db
     .prepare('INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)')
-    .run('summary:' + ref, JSON.stringify({ id, ref, updated }));
+    .run(key, JSON.stringify({ id, ref, updated }));
 }
 
 export function summarize(
@@ -82,21 +100,32 @@ export function summarize(
       !w.sessions.some((s) => s.provider === transcript.provider && s.session_id === transcript.session_id)
     )
       continue;
-    const turns = transcript.turns
-      .slice(-32)
-      .map((t) => ({ role: t.role, text: t.text?.slice(0, 300), name: t.name?.slice(0, 60) }));
+    let batch = store.db
+      .prepare('SELECT seq,turns FROM summary_batches WHERE ref=? ORDER BY seq LIMIT 1')
+      .get(ref);
+    if (!batch) {
+      queueSummary(store, id, ref, updated, transcript.turns);
+      batch = store.db
+        .prepare('SELECT seq,turns FROM summary_batches WHERE ref=? ORDER BY seq LIMIT 1')
+        .get(ref);
+    }
+    if (!batch) continue;
+    const turns = JSON.parse(String(batch.turns));
     const out = ask(
       model,
       'Summarize session. Return {"summary":"...","decisions":[],"open_items":[],"tags":[]}.',
       { previous: w.summary.slice(0, 500), turns },
     );
     if (typeof out?.summary !== 'string' || !out.summary.trim()) {
+      if (out) model.fallback?.('invalid_output');
       failed++;
       continue;
     }
     store.db.exec('BEGIN IMMEDIATE');
     try {
-      const removed = store.db.prepare('DELETE FROM meta WHERE key=? AND value=?').run(row.key!, row.value!);
+      const removed = store.db
+        .prepare('DELETE FROM summary_batches WHERE seq=? AND ref=?')
+        .run(batch.seq!, ref);
       if (removed.changes) {
         store.upsertWorkstream({
           ...w,
@@ -106,6 +135,9 @@ export function summarize(
           open_items: strings(out.open_items),
           last_activity_at: Math.max(w.last_activity_at + 1, updated),
         });
+        const more = store.db.prepare('SELECT 1 FROM summary_batches WHERE ref=?').get(ref);
+        if (more) rows.push(row);
+        else store.db.prepare('DELETE FROM meta WHERE key=? AND value=?').run(row.key!, row.value!);
         summarized++;
       }
       store.db.exec('COMMIT');
@@ -117,12 +149,12 @@ export function summarize(
   return { summarized, failed };
 }
 
-export function recall(store: DaytraceStore, query: string, model?: Model) {
+export function recall(store: DaytraceStore, query: string, model?: Model, allowQuery = false) {
   const matches = store.search(query.slice(0, 512), { limit: TOP_K }).map((r) => r.workstream);
-  const choices = model ? matches.filter((w) => shareable(store, w)) : [];
+  const choices = model && matches.every((w) => shareable(store, w)) ? matches : [];
   const index = choices.length
     ? ask(model, 'Recall: select the best matching candidate. Return {"index":zero-based integer}.', {
-        query: query.slice(0, 512),
+        query: allowQuery ? query.slice(0, 512) : undefined,
         candidates: choices.map(card),
       })?.index
     : undefined;
