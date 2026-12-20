@@ -146,6 +146,13 @@ function plan(
         open_items: [],
         docs: [],
         branches: [],
+        summary_rank: 2,
+        summary_at: Date.parse(notes[0]!.ts),
+        state_note: undefined,
+        state_at: undefined,
+        commits: undefined,
+        files: undefined,
+        prompts: undefined,
       };
     }
     if (scope && (!repos.length || repos.some((id) => !scope.has(id)))) {
@@ -167,6 +174,9 @@ function plan(
               decisions: undefined,
               docs: [],
               tags: [],
+              // Prompts are conversation text and file paths stay inside the restricted boundary.
+              files: undefined,
+              prompts: undefined,
               sessions: w.sessions.map(({ provider, session_id, last_seen_at }) => ({
                 provider,
                 session_id,

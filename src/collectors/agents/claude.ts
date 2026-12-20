@@ -89,6 +89,7 @@ export async function parseClaudeLogFile(
       ? prevCursor.meta_json.first_user_prompt
       : undefined;
   let lastAssistantReply: string | undefined;
+  let title = typeof prevCursor?.meta_json.title === 'string' ? prevCursor.meta_json.title : undefined;
 
   const turns: DistilledTurn[] = [];
   const touchedFiles = new Set<string>();
@@ -111,6 +112,10 @@ export async function parseClaudeLogFile(
       cwd = rec.cwd.trim();
       contexts.add(cwd);
     }
+
+    const named =
+      rec.type === 'ai-title' ? rec.aiTitle : rec.type === 'summary' ? rec.summary : undefined;
+    if (typeof named === 'string' && named.trim()) title = truncateAndRedact(named, 160);
 
     const msg =
       rec.message && typeof rec.message === 'object' ? (rec.message as Record<string, unknown>) : undefined;
@@ -175,6 +180,7 @@ export async function parseClaudeLogFile(
     branch,
     started_at: startedAt,
     first_user_prompt: firstUserPrompt,
+    title,
   };
 
   if (turns.length === 0) {
@@ -199,6 +205,7 @@ export async function parseClaudeLogFile(
       turns,
       first_user_prompt: firstUserPrompt,
       last_assistant_reply: lastAssistantReply,
+      title,
     },
     nextCursor: streamRes.nextCursor,
     linesParsed: streamRes.linesParsed,

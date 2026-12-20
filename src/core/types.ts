@@ -84,11 +84,37 @@ export interface SessionRef {
 
 export type WorkstreamStatus = 'active' | 'merged' | 'paused' | 'archived';
 
+/** Ranks for `Workstream.summary`: mechanical Git text never replaces agent or human text. */
+export const SUMMARY_RANK = { git: 0, agent: 1, curated: 2 } as const;
+
+export interface CommitRef {
+  sha: string;
+  subject: string;
+  at: number;
+}
+
+export interface FileRef {
+  path: string;
+  at: number;
+}
+
+export interface PromptRef {
+  text: string;
+  at: number;
+}
+
 export interface Workstream {
   workstream_id: string;
   title: string;
   status: WorkstreamStatus;
   summary: string;
+  /** 0 Git state text, 1 agent reply or prompt, 2 AI summary or checkpoint. Missing means 0. */
+  summary_rank?: number;
+  summary_at?: number;
+  /** Latest mechanical Git state, kept apart from the human-facing summary. */
+  state_note?: string;
+  state_at?: number;
+  status_at?: number;
   open_items: string[];
   decisions?: string[];
   tags: string[];
@@ -96,6 +122,10 @@ export interface Workstream {
   branches: BranchRecord[];
   docs: DocLink[];
   sessions: SessionRef[];
+  /** Searchable context: newest first, bounded by merge. Files and prompts stay out of restricted syncs. */
+  commits?: CommitRef[];
+  files?: FileRef[];
+  prompts?: PromptRef[];
   last_activity_at: number;
 }
 
@@ -156,4 +186,6 @@ export interface DaytraceConfig {
   fixed_store?: boolean;
   workspaces: WorkspaceRootConfig[];
   ai_provider?: AgentProvider;
+  /** Set by cloud-init so the environment kind survives setup scripts that lack runtime variables. */
+  env?: EnvKind;
 }

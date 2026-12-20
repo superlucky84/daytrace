@@ -43,6 +43,8 @@ export interface ParsedSessionDelta {
   turns: DistilledTurn[];
   first_user_prompt?: string;
   last_assistant_reply?: string;
+  /** Session title written by the agent itself (Claude Code `ai-title` / `summary` records). */
+  title?: string;
 }
 
 const MAX_TURN_CHARS = 800;

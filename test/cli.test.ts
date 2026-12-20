@@ -95,6 +95,25 @@ esac
   assert.equal(run('sync').writes, 0);
 });
 
+it('rejects mistyped options before collecting or configuring anything', async () => {
+  for (const argv of [
+    ['scan', '--profle', 'work', '--json'],
+    ['scan', '--no-agnets', '--json'],
+    ['scan', 'stray', '--json'],
+    ['scan', '--maintenance', '--json'],
+    ['capture', '--maintenence', '--json'],
+    ['capture', '--related-roots', '.', '--json'],
+    ['init', '--porfile', 'work', '--json'],
+    ['bootstrap', '--offlne', '--json'],
+    ['doctor', '--verbose', '--json'],
+    ['sync', '--force', '--json'],
+  ]) {
+    const result = await captureCli(argv);
+    assert.equal(result.code, 1, argv.join(' '));
+    assert.match(JSON.parse(result.stdout).message, /Unknown option|Unexpected argument/);
+  }
+});
+
 it('fails closed on mistyped maintenance previews', async () => {
   for (const argv of [
     ['gc', '--dryrun'],

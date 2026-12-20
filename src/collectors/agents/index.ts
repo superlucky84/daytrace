@@ -5,13 +5,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { withEventId } from '../../core/event-id.js';
 import { redactText } from '../../core/redaction.js';
-import type {
-  AgentProvider,
-  DaytraceEvent,
-  Workstream,
-  EnvKind,
-  MachinePathRecord,
-  SyncPolicy,
+import {
+  SUMMARY_RANK,
+  type AgentProvider,
+  type DaytraceEvent,
+  type Workstream,
+  type EnvKind,
+  type MachinePathRecord,
+  type SyncPolicy,
 } from '../../core/types.js';
 import type { DaytraceStore } from '../../store/db.js';
 import { resolveRepoIdentity } from '../git.js';
@@ -311,11 +312,31 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
           mergedTranscript.branch,
         );
     const wsId = workstreamIdForSession(repoId, delta.session_id, matchingWs?.workstream_id);
+    const ownWorkstream = wsId === workstreamIdForSession(repoId, delta.session_id);
+    const startedMs = Date.parse(delta.started_at ?? '') || updatedMs;
+    const repoPath = store.resolveMachinePath(machineId, repoId);
+    const files = mergedTranscript.touched_files.flatMap((file) => {
+      const absolute = path.isAbsolute(file) ? file : delta.cwd ? path.resolve(delta.cwd, file) : '';
+      if (!repoPath || !absolute.startsWith(repoPath + path.sep)) return [];
+      return [{ path: redactText(path.relative(repoPath, absolute)), at: updatedMs }];
+    });
+    const prompts = [
+      ...(delta.first_user_prompt ? [{ text: redactText(delta.first_user_prompt.slice(0, 160)), at: startedMs }] : []),
+      ...(delta.title ? [{ text: redactText(delta.title.slice(0, 160)), at: updatedMs }] : []),
+    ];
     const incoming: Workstream = {
       workstream_id: wsId,
-      title: matchingWs?.title ?? `${delta.provider} — ${repoId.split('/').pop() ?? delta.session_id}`,
+      title:
+        (ownWorkstream && delta.title ? redactText(delta.title.slice(0, 120)) : undefined) ??
+        matchingWs?.title ??
+        `${delta.provider} — ${repoId.split('/').pop() ?? delta.session_id}`,
       status: matchingWs?.status ?? 'active',
-      summary: matchingWs?.summary ?? summaryText,
+      status_at: updatedMs,
+      summary: summaryText,
+      summary_rank: SUMMARY_RANK.agent,
+      summary_at: updatedMs,
+      ...(files.length ? { files } : {}),
+      ...(prompts.length ? { prompts } : {}),
       open_items: matchingWs?.open_items ?? [],
       tags: [delta.provider, ...(wmuxInfo ? [wmuxInfo.tower_name] : [])],
       repos: repoId !== 'unmapped:local' ? [repoId] : [],

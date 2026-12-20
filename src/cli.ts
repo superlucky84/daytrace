@@ -15,6 +15,14 @@ import { defaultAntigravityRoots } from './collectors/agents/antigravity.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { readPackageVersion } from './core/version.js';
+import {
+  CAPTURE_FLAGS,
+  CAPTURE_VALUE_FLAGS,
+  CONFIG_VALUE_FLAGS,
+  SCAN_FLAGS,
+  SCAN_VALUE_FLAGS,
+  unknownOption,
+} from './core/args.js';
 export { readPackageVersion };
 import { scanAgentLogs, type AgentLogsScanResult } from './collectors/agents/index.js';
 import { relatedCapture, type RelatedScope } from './collectors/related.js';
@@ -168,6 +176,10 @@ async function handleScanCommand(
   const roots = rootsRes.values;
   const extra = parseFlagValues(argv, '--related-root');
   if (extra.error) return emitError(io, jsonMode, 'invalid_argument', extra.error);
+  const unknown = capture
+    ? unknownOption(argv, CAPTURE_VALUE_FLAGS, CAPTURE_FLAGS)
+    : unknownOption(argv, SCAN_VALUE_FLAGS, SCAN_FLAGS);
+  if (unknown) return emitError(io, jsonMode, 'invalid_argument', unknown);
   if (extra.values.length && (!capture || roots.length !== 1))
     return emitError(io, jsonMode, 'invalid_argument', '--related-root requires capture with one --root');
   const profileRaw = profileRes.values[0];
@@ -392,6 +404,21 @@ async function handleRemote(command: string, args: readonly string[], json: bool
     ? JSON.parse(fs.readFileSync(paths.configPath, 'utf8'))
     : {};
   const configuring = command === 'init' || command === 'bootstrap';
+  const allowed: Record<string, [string[], string[], number]> = {
+    init: [CONFIG_VALUE_FLAGS, ['--create-private', '--json'], 0],
+    bootstrap: [
+      [...CONFIG_VALUE_FLAGS, '--schedule'],
+      ['--capture', '--no-agents', '--maintenance', '--fast', '--offline', '--create-private', '--json'],
+      0,
+    ],
+    skill: [[], ['--publish', '--json'], 1],
+    schedule: [['--interval'], ['--maintenance', '--json'], 1],
+    doctor: [[], ['--json'], 0],
+    sync: [[], ['--json'], 0],
+  };
+  const rule = allowed[command] ?? (command === 'show' && args.includes('--transcript') ? [[], ['--transcript', '--json'], 1] : undefined);
+  const unknown = rule && unknownOption(args, ...rule);
+  if (unknown) throw new Error(unknown + ' Run "daytrace --help" for usage.');
   const repoFlag = parseFlagValues(args, '--store');
   const accountFlag = parseFlagValues(args, '--store-account');
   if (repoFlag.error || accountFlag.error) throw new Error(repoFlag.error || accountFlag.error);

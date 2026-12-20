@@ -1,10 +1,18 @@
 import type {
   BranchRecord,
+  CommitRef,
   DocLink,
+  FileRef,
+  PromptRef,
   SessionRef,
   Workstream,
   WorkstreamCatalog,
 } from './types.js';
+
+export const MAX_COMMITS = 20;
+export const MAX_FILES = 40;
+export const MAX_PROMPTS = 5;
+const DAY_MS = 86_400_000;
 
 function cmpStr(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -116,6 +124,49 @@ function mergeSessions(
 }
 
 /**
+ * Keyed union that keeps the newest `limit` entries. Selecting the top entries of a
+ * total order keeps the merge commutative and associative across machines.
+ */
+function newest<T extends { at: number }>(
+  items: readonly T[],
+  key: (x: T) => string,
+  limit: number,
+): T[] | undefined {
+  if (!items.length) return undefined;
+  const map = new Map<string, T>();
+  for (const item of items) {
+    const k = key(item);
+    const prev = map.get(k);
+    if (!prev || item.at > prev.at || (item.at === prev.at && JSON.stringify(item) > JSON.stringify(prev)))
+      map.set(k, { ...item });
+  }
+  return [...map.values()]
+    .sort((x, y) => y.at - x.at || cmpStr(key(x), key(y)))
+    .slice(0, limit);
+}
+
+export function mergeCommits(...lists: (readonly CommitRef[] | undefined)[]) {
+  return newest(lists.flatMap((l) => l ?? []), (c) => c.sha, MAX_COMMITS);
+}
+export function mergeFiles(...lists: (readonly FileRef[] | undefined)[]) {
+  return newest(lists.flatMap((l) => l ?? []), (f) => f.path, MAX_FILES);
+}
+export function mergePrompts(...lists: (readonly PromptRef[] | undefined)[]) {
+  return newest(lists.flatMap((l) => l ?? []), (p) => p.text, MAX_PROMPTS);
+}
+
+/**
+ * Agent and curated summaries outrank Git state text. A curated summary (AI or
+ * checkpoint) also stays ahead of agent replies for one day.
+ */
+function summaryScore(w: Workstream): number {
+  if (!w.summary) return -Infinity;
+  const at = w.summary_at ?? w.last_activity_at;
+  const rank = w.summary_rank ?? 0;
+  return rank <= 0 ? at - 1e13 : at + (rank - 1) * DAY_MS;
+}
+
+/**
  * Field-level set-union merge for concurrent updates to the same workstream_id (DC-12).
  * Commutative even on equal timestamps via deterministic tie-breaking.
  */
@@ -133,11 +184,50 @@ export function mergeWorkstream(a: Workstream, b: Workstream): Workstream {
     (x) => `${x.status}\0${x.title}\0${x.summary}`,
   );
 
+  const [summaryWin] = pickNewerTieBreak(
+    a,
+    b,
+    summaryScore(a),
+    summaryScore(b),
+    (x) => `${x.summary}\0${x.summary_rank ?? 0}\0${x.summary_at ?? 0}`,
+  );
+  const [statusWin] = pickNewerTieBreak(
+    a,
+    b,
+    a.status_at ?? a.last_activity_at,
+    b.status_at ?? b.last_activity_at,
+    (x) => `${x.status}\0${x.state_note ?? ''}\0${x.status_at ?? 0}`,
+  );
+  const noted = [a, b].filter((x) => x.state_note);
+  const [noteWin] =
+    noted.length === 2
+      ? pickNewerTieBreak(
+          a,
+          b,
+          a.state_at ?? a.status_at ?? a.last_activity_at,
+          b.state_at ?? b.status_at ?? b.last_activity_at,
+          (x) => `${x.state_note}\0${x.state_at ?? 0}`,
+        )
+      : noted;
+  const optional = {
+    summary_rank: summaryWin.summary_rank,
+    summary_at: summaryWin.summary_at,
+    state_note: noteWin?.state_note,
+    state_at: noteWin?.state_at,
+    status_at: statusWin.status_at,
+    commits: mergeCommits(a.commits, b.commits),
+    files: mergeFiles(a.files, b.files),
+    prompts: mergePrompts(a.prompts, b.prompts),
+  };
+  for (const key of Object.keys(optional) as (keyof typeof optional)[])
+    if (optional[key] === undefined) delete optional[key];
+
   return {
     workstream_id: a.workstream_id,
     title: newer.title || older.title,
-    status: newer.status,
-    summary: newer.summary || older.summary,
+    status: statusWin.status,
+    summary: summaryWin.summary || newer.summary || older.summary,
+    ...optional,
     ...(a.decisions || b.decisions ? {decisions:uniqueSorted([...(a.decisions??[]),...(b.decisions??[])])}:{}),
     open_items: uniqueSorted([...a.open_items, ...b.open_items]),
     tags: uniqueSorted([...a.tags, ...b.tags]),

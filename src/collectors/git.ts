@@ -3,15 +3,17 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { withEventId } from '../core/event-id.js';
 import { redactText } from '../core/redaction.js';
-import type {
-  BranchRecord,
-  DaytraceEvent,
-  DocLink,
-  EnvKind,
-  SyncPolicy,
-  Workstream,
-  WorkspaceProfile,
-  WorkspaceRootConfig,
+import {
+  SUMMARY_RANK,
+  type BranchRecord,
+  type CommitRef,
+  type DaytraceEvent,
+  type DocLink,
+  type EnvKind,
+  type SyncPolicy,
+  type Workstream,
+  type WorkspaceProfile,
+  type WorkspaceRootConfig,
 } from '../core/types.js';
 import type { DaytraceStore } from '../store/db.js';
 import { scanDocatlasDocs, toDocLinks, type ScannedDocFile } from './docatlas.js';
@@ -28,6 +30,9 @@ export interface BranchSnapshot {
   patch_ids: string[];
   docs: DocLink[];
   last_seen_at: number;
+  /** First scan that observed this branch; keeps catalog timestamps stable between scans. */
+  first_seen_at?: number;
+  commits?: CommitRef[];
 }
 
 export interface MergedPrInfo {
@@ -73,6 +78,8 @@ export interface RepoScanResult {
   docs_found: number;
   events_inserted: number;
   events_skipped: number;
+  /** Branch listing failed: branch state and deletions were left untouched for this scan. */
+  branch_scan_failed?: boolean;
 }
 
 function runGit(repoPath: string, args: readonly string[], input?: string): string | null {
@@ -248,22 +255,25 @@ export function classifyDeletedBranch(
     return { state: 'deleted_unmerged', strategy: 'zero_commits' };
   }
 
+  // The local default branch may be stale after a remote merge. Check the
+  // remote-tracking ref as well (Phase 9).
+  const remoteDefault = `refs/remotes/origin/${defaultBranch}`;
+  const targets = [
+    defaultBranch,
+    ...(runGit(repoPath, ['rev-parse', '--verify', '--quiet', remoteDefault]) ? [remoteDefault] : []),
+  ];
+
   // 2. Direct ancestor check (regular merge / fast-forward)
-  if (prevSnap.head_sha) {
-    const isAncestor = runGit(repoPath, [
-      'merge-base',
-      '--is-ancestor',
-      prevSnap.head_sha,
-      defaultBranch,
-    ]);
+  for (const target of prevSnap.head_sha ? targets : []) {
+    const isAncestor = runGit(repoPath, ['merge-base', '--is-ancestor', prevSnap.head_sha, target]);
     if (isAncestor !== null) {
       // H-3: Do NOT pass -n 1 (newest first). Pick the OLDEST (last line) merge commit that brought head_sha in!
       const mergesRaw = runGit(repoPath, [
         'log',
-        defaultBranch,
+        target,
         '--ancestry-path',
         '--merges',
-        `${prevSnap.head_sha}..${defaultBranch}`,
+        `${prevSnap.head_sha}..${target}`,
         '--format=%H',
       ]);
       const mergeLines = mergesRaw ? mergesRaw.split('\n').filter(Boolean) : [];
@@ -294,7 +304,7 @@ export function classifyDeletedBranch(
   }
 
   // 4. Inspect recent commits on defaultBranch (since branch creation hint) for patch-id & squash match
-  const recentRaw = runGit(repoPath, ['log', defaultBranch, '-n', '40', '--format=%H\t%ct\t%s']);
+  const recentRaw = runGit(repoPath, ['log', ...targets, '-n', '60', '--format=%H\t%ct\t%s']);
   const recentCommits = recentRaw
     ? recentRaw
         .split('\n')
@@ -419,7 +429,8 @@ function collectActiveBranchSnapshots(
   defaultBranch: string,
   scannedDocs: readonly ScannedDocFile[],
   nowMs: number,
-): Map<string, BranchSnapshot> {
+  previous: ReadonlyMap<string, BranchSnapshot>,
+): Map<string, BranchSnapshot> | null {
   const out = runGit(repoPath, [
     'for-each-ref',
     '--format=%(refname:short)\t%(objectname)\t%(committerdate:unix)',
@@ -427,7 +438,9 @@ function collectActiveBranchSnapshots(
   ]);
   const currentBranch = runGit(repoPath, ['symbolic-ref', '--short', 'HEAD']);
   const map = new Map<string, BranchSnapshot>();
-  if (!out) return map;
+  // A failed listing is not an empty repository. Treating it as one would mark
+  // every live branch deleted (Phase 9). An unborn repository prints nothing.
+  if (out === null) return null;
 
   for (const line of out.split('\n').filter(Boolean)) {
     const [branch = '', sha = '', ctStr = '0'] = line.split('\t');
@@ -456,17 +469,19 @@ function collectActiveBranchSnapshots(
       }
     }
 
-    // H-3: Do NOT combine --reverse with -n 1 (Git applies -n before --reverse!). Take first line of --reverse.
+    // H-3: never combine --reverse with -n. Newest first; the oldest branch commit is the last line.
     let createdHintMs = headTimeMs;
+    const commits: CommitRef[] = [];
     if (!isDefault && commitCount > 0) {
-      const revTimesRaw = runGit(repoPath, [
-        'log',
-        `${defaultBranch}..${sha}`,
-        '--reverse',
-        '--format=%ct',
-      ]);
-      const oldestCt = revTimesRaw?.split('\n').filter(Boolean)[0];
+      const lines = (runGit(repoPath, ['log', `${defaultBranch}..${sha}`, '--format=%H\t%ct\t%s']) ?? '')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => line.split('\t'));
+      const oldestCt = lines[lines.length - 1]?.[1];
       if (oldestCt) createdHintMs = Number(oldestCt) * 1000;
+      for (const [commitSha = '', ct = '0', ...subject] of lines.slice(0, 20))
+        if (commitSha)
+          commits.push({ sha: commitSha, subject: redactText(subject.join('\t')), at: Number(ct) * 1000 });
     }
 
     const correlatedDocs = correlateDocsForBranch(
@@ -490,6 +505,8 @@ function collectActiveBranchSnapshots(
       patch_ids: patchIds,
       docs: correlatedDocs,
       last_seen_at: nowMs,
+      first_seen_at: previous.get(branch)?.first_seen_at ?? Math.min(previous.get(branch)?.last_seen_at ?? nowMs, nowMs),
+      commits,
     });
   }
 
@@ -704,13 +721,16 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
   const prevBranches = new Map<string, BranchSnapshot>(Object.entries(prevBranchesObj));
 
   // Snapshot active branches
-  const currentBranches = collectActiveBranchSnapshots(
+  const listed = collectActiveBranchSnapshots(
     repoPath,
     repoId,
     defaultBranch,
     scannedDocs,
     nowMs,
+    prevBranches,
   );
+  const branchScanFailed = listed === null;
+  const currentBranches = listed ?? new Map<string, BranchSnapshot>();
   const activeBranchSet = new Set(currentBranches.keys());
 
   for (const snap of currentBranches.values()) {
@@ -734,26 +754,38 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
 
     if (snap.branch !== defaultBranch) {
       const wsId = deterministicWorkstreamId(repoId, snap.branch);
+      // Stable across scans: only a new commit or a newly observed branch moves it.
+      const seenAt = Math.max(snap.head_time_ms, snap.first_seen_at ?? snap.head_time_ms);
       const branchRec: BranchRecord = {
         repo_id: repoId,
         name: snap.branch,
         state: 'active',
         last_head_sha: snap.head_sha,
-        last_seen_at: snap.last_seen_at,
+        last_seen_at: seenAt,
       };
+      const note = redactText(
+        `활성 브랜치 ${snap.branch} (${snap.commit_count} commits, ${snap.touched_files.length} files)`,
+      );
       const ws: Workstream = {
         workstream_id: wsId,
         title: `${path.basename(repoPath)} — ${snap.branch}`,
         status: 'active',
-        summary: redactText(
-          `활성 브랜치 ${snap.branch} (${snap.commit_count} commits, ${snap.touched_files.length} files)`,
-        ),
+        status_at: seenAt,
+        state_note: note,
+        state_at: seenAt,
+        summary: note,
+        summary_rank: SUMMARY_RANK.git,
+        summary_at: seenAt,
         open_items: [],
         tags: [path.basename(repoPath), snap.branch],
         repos: [repoId],
         branches: [branchRec],
         docs: snap.docs,
         sessions: [],
+        ...(snap.commits?.length ? { commits: snap.commits } : {}),
+        ...(snap.touched_files.length
+          ? { files: snap.touched_files.slice(0, 40).map((f) => ({ path: redactText(f), at: snap.head_time_ms })) }
+          : {}),
         last_activity_at: snap.head_time_ms,
       };
       store.upsertWorkstream(ws);
@@ -761,6 +793,7 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
   }
 
   // M-3: Scan local branches only (`--branches`), excluding remote tracking branches & refs/stash
+  const defaultCommits: CommitRef[] = [];
   const defaultHistory = new Set((runGit(repoPath, ['rev-list','-n',String(maxRecentCommits),defaultBranch])??'').split('\n'));
   const commitsRaw = runGit(repoPath, [
     'log',
@@ -774,6 +807,7 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
       const [sha = '', ct = '0', ...rest] = line.split('\t');
       if (!sha) continue;
       const subject = redactText(rest.join('\t'));
+      if (defaultHistory.has(sha)) defaultCommits.push({ sha, subject, at: Number(ct) * 1000 || nowMs });
       events.push(
         withEventId({
           machine_id: machineId,
@@ -795,14 +829,14 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
 
   // Detect deleted branches (from previous snapshot + reflog short-lived branches)
   const deletedSnapshots: BranchSnapshot[] = [];
-  for (const [branchName, prevSnap] of prevBranches) {
+  for (const [branchName, prevSnap] of branchScanFailed ? [] : prevBranches) {
     if (branchName === defaultBranch) continue;
     if (!activeBranchSet.has(branchName)) {
       deletedSnapshots.push(prevSnap);
     }
   }
 
-  const reflogSnaps = discoverReflogDeletedSnapshots(
+  const reflogSnaps = branchScanFailed ? [] : discoverReflogDeletedSnapshots(
     repoPath,
     repoId,
     defaultBranch,
@@ -876,13 +910,22 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
       workstream_id: wsId,
       title: `${path.basename(repoPath)} — ${dSnap.branch}`,
       status: classification.state === 'merged_deleted' ? 'merged' : 'archived',
+      status_at: nowMs,
+      state_note: redactText(summaryText),
+      state_at: nowMs,
       summary: redactText(summaryText),
+      summary_rank: SUMMARY_RANK.git,
+      summary_at: nowMs,
       open_items: [],
       tags: [path.basename(repoPath), dSnap.branch, classification.state],
       repos: [repoId],
       branches: [branchRec],
       docs: dSnap.docs,
       sessions: [],
+      ...(dSnap.commits?.length ? { commits: dSnap.commits } : {}),
+      ...(dSnap.touched_files.length
+        ? { files: dSnap.touched_files.slice(0, 40).map((f) => ({ path: redactText(f), at: dSnap.head_time_ms })) }
+        : {}),
       last_activity_at: nowMs,
     });
 
@@ -898,10 +941,17 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
   const defaultSnap = currentBranches.get(defaultBranch);
   if (scannedDocs.length > 0 || defaultSnap) {
     const head = events.find(e=>e.kind==='git_commit' && e.refs.commit_sha===defaultSnap?.head_sha);
+    // Use Git and document times, never the scan time, so idle scans leave the catalog unchanged.
+    const activity =
+      defaultSnap?.head_time_ms ?? (Math.max(0, ...scannedDocs.map((d) => d.mtime_ms)) || nowMs);
     store.upsertWorkstream({
       workstream_id: deterministicWorkstreamId(repoId, defaultBranch),
       title: `${path.basename(repoPath)} (${defaultBranch})`,
       status: 'active',
+      status_at: activity,
+      summary_rank: SUMMARY_RANK.git,
+      summary_at: activity,
+      ...(defaultCommits.length ? { commits: defaultCommits.slice(0, 20) } : {}),
       summary: head?.summary ?? redactText(`${path.basename(repoPath)} 기본 브랜치 문서 ${scannedDocs.length}건`),
       open_items: [],
       tags: [path.basename(repoPath), defaultBranch, 'default-branch', ...(scannedDocs.length?['docatlas']:[])],
@@ -913,18 +963,18 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
               name: defaultBranch,
               state: 'active',
               last_head_sha: defaultSnap.head_sha,
-              last_seen_at: nowMs,
+              last_seen_at: activity,
             },
           ]
         : [],
       docs: toDocLinks(repoId, scannedDocs),
       sessions: [],
-      last_activity_at: defaultSnap?.head_time_ms ?? nowMs,
+      last_activity_at: activity,
     });
   }
 
   // Persist current branch snapshot cursor
-  store.setScanCursor({
+  if (!branchScanFailed) store.setScanCursor({
     file_path: snapshotKey,
     inode: 'git-refs',
     byte_offset: currentBranches.size,
@@ -946,6 +996,7 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
     docs_found: scannedDocs.length,
     events_inserted: upsertRes.inserted,
     events_skipped: upsertRes.skipped,
+    ...(branchScanFailed ? { branch_scan_failed: true } : {}),
   };
 }
 

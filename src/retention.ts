@@ -3,7 +3,7 @@ import { redactText } from './core/redaction.js';
 import path from 'node:path';
 import type { DaytracePaths } from './core/paths.js';
 import type { SessionRef } from './core/types.js';
-import type { DaytraceStore } from './store/db.js';
+import { FTS_COLUMNS, type DaytraceStore } from './store/db.js';
 import { archiveRemote, digest, resolveArchive } from './sync/archive.js';
 import type { Remote } from './sync/gh-api.js';
 
@@ -39,7 +39,7 @@ export function stats(store: DaytraceStore, paths: DaytracePaths, now = Date.now
 }
 
 export function compact(store: DaytraceStore) {
-  const columns = 'workstream_id,title,summary,tags_text,repos_text,branches_text,docs_text';
+  const columns = FTS_COLUMNS;
   store.db.exec('BEGIN IMMEDIATE');
   try {
     store.db.exec(`DELETE FROM workstreams_fts;
