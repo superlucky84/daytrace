@@ -1,4 +1,16 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+
+/** Git blob object ID of bytes stored through the Contents API. */
+export function gitBlobSha(data: Buffer) {
+  return createHash('sha1').update('blob ' + data.length + '\0').update(data).digest('hex');
+}
+
+interface TreeEntry {
+  path: string;
+  type: string;
+  sha: string;
+}
 
 export type Transport = (args: string[], input?: string) => string;
 
@@ -83,6 +95,7 @@ interface Content {
 }
 export class Remote {
   repo = '';
+  branch = 'main';
   private gh: Transport;
   constructor(
     transport?: Transport,
@@ -119,6 +132,7 @@ export class Remote {
     }
     if (info.private !== true || (info.full_name && info.full_name.toLowerCase() !== this.repo.toLowerCase()))
       throw new Error('Refusing unexpected or non-private repository');
+    if (typeof info.default_branch === 'string' && info.default_branch) this.branch = info.default_branch;
     return { login, repo: this.repo, permissions: info.permissions };
   }
 
@@ -129,6 +143,33 @@ export class Remote {
       if (optional && e instanceof GhError && e.status === 404) return undefined;
       throw e;
     }
+  }
+
+  /**
+   * Root entries by object SHA, so an idle sync can skip unchanged files.
+   * Undefined means the tree API is unavailable and callers use per-file reads.
+   */
+  tree(sha = this.branch, prefix = ''): Map<string, string> | undefined {
+    let listing: { tree?: TreeEntry[]; truncated?: boolean } | undefined;
+    try {
+      listing = this.get('git/trees/' + encodeURIComponent(sha) + (prefix ? '?recursive=1' : ''));
+    } catch (e) {
+      // An empty repository has no tree yet.
+      if (!prefix && e instanceof GhError && e.status === 409) return new Map();
+      return undefined;
+    }
+    if (!listing || !Array.isArray(listing.tree) || listing.truncated) return undefined;
+    return new Map(
+      listing.tree
+        .filter((e) => typeof e?.path === 'string' && typeof e.sha === 'string' && (!prefix || e.type === 'blob'))
+        .map((e) => [prefix + e.path, e.sha]),
+    );
+  }
+
+  blob(sha: string) {
+    const body = this.get<Content>('git/blobs/' + sha);
+    if (typeof body?.content !== 'string') throw new Error('Missing blob content: ' + sha);
+    return Buffer.from(body.content, 'base64');
   }
 
   machines(): string[] {

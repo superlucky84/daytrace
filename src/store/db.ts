@@ -302,7 +302,8 @@ export class DaytraceStore {
     this.db.exec('SAVEPOINT write_item');
     try {
       const existing = this.getWorkstream(incoming.workstream_id);
-      const merged = existing ? mergeWorkstream(existing, incoming) : incoming;
+      // Normalize the first write too, so a later no-op merge stores identical JSON.
+      const merged = mergeWorkstream(existing ?? incoming, incoming);
       const mergedJson = JSON.stringify(merged);
       if (existing && JSON.stringify(existing) === mergedJson) {
         this.db.exec('RELEASE write_item');
