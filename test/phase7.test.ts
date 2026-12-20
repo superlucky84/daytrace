@@ -103,7 +103,23 @@ else if(route.startsWith(repo+'/contents/')){
       'personal',
       '--root',
       cwd,
+      ...(name === 'vm' ? ['--capture', '--no-agents'] : []),
     );
+    if (name === 'vm') {
+      assert.equal(setup.command, 'bootstrap');
+      assert.equal(setup.repos_scanned, 1);
+      assert.equal(setup.agents, null);
+      assert.equal(setup.sync.outbox, 0);
+      const again = run('bootstrap', '--root', cwd, '--capture', '--no-agents');
+      assert.equal(again.machine_id, setup.machine_id);
+      // Catalog timestamps can advance even when event IDs are unchanged.
+      assert.equal(again.repos[0].events_inserted, 0);
+      assert.equal(again.sync.outbox, 0);
+      assert.equal(
+        JSON.parse(fs.readFileSync(path.join(home, 'data/config.json'), 'utf8')).workspaces.length,
+        1,
+      );
+    } else assert.equal(setup.sync, undefined);
     assert.equal(setup.installed.length, 3);
     for (const file of setup.installed)
       assert.match(fs.readFileSync(file, 'utf8'), /capture --root [.] --maintenance --json/);
@@ -150,7 +166,7 @@ else if(route.startsWith(repo+'/contents/')){
   );
   vm.run('scan', '--no-agents');
   vm.run('checkpoint', 'cloudrecovery validation');
-  const captured = vm.run('capture', '--root', '.', '--maintenance');
+  const captured = vm.run('bootstrap', '--root', '.', '--capture', '--maintenance');
   assert.equal(captured.sync.outbox, 0);
   assert.equal(captured.maintenance[0].changed, 1);
   fs.rmSync(vm.home, { recursive: true });

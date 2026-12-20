@@ -44,6 +44,15 @@ esac
     return JSON.parse(result.stdout);
   };
   const args = ['bootstrap', '--store', 'personal/memory', '--store-account', 'personal'];
+  for (const flags of [
+    [],
+    ['--root', dir, '--offline'],
+    ['--root', dir, '--dry-run'],
+    ['--root', dir, '--no-agent'],
+  ]) {
+    assert.equal(run([...args, '--capture', ...flags], 1).ok, false);
+  }
+  assert.equal(fs.existsSync(path.join(dir, 'data/config.json')), false);
   assert.equal(run([...args, '--offline']).offline, true);
   assert.equal(fs.existsSync(path.join(dir, 'calls')), false);
   const { installed } = run(args);

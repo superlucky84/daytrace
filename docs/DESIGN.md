@@ -254,3 +254,7 @@ DC-08에 따라 빌드된 dist와 bin을 npm에 배포한다. bootstrap과 skill
 
 - `agents help`는 공통 절차를 텍스트와 JSON으로 출력한다. 저장소와 계정은 사용자 설정에서 결정한다. 예시 문자열은 기본값으로 사용하지 않는다.
 - `publish.yml`은 vMAJOR.MINOR.PATCH 태그와 패키지 버전, main 포함 여부를 검사한다. 빌드 작업은 읽기 전용이며 게시 작업에만 id-token 쓰기 권한을 준다. 게시 작업은 전달받은 tarball을 그대로 공개하며 장기 npm 토큰을 저장하지 않는다.
+
+## v0.1.3 최초 수집
+
+`bootstrap --root DIR --capture`는 인증과 가져오기가 성공한 뒤 명시한 폴더에 capture를 적용한다. 기존 제한을 자동 완화하지 않는다. `--offline`과 함께 사용할 수 없다. macOS의 `--schedule 10m`은 해당 폴더와 수집 옵션으로 사용자 LaunchAgent 하나를 설치하거나 갱신한다. 재부팅 후 로그인할 때 자동 로드된다.

@@ -216,6 +216,8 @@ it('builds a one-shot launch agent with escaped arguments', () => {
   assert.match(xml, /StartInterval.*600/);
   assert.match(xml, /capture/);
   assert.doesNotMatch(xml, /KeepAlive|GH_TOKEN/);
+  const scoped = plist('node', 'cli', 'home', 'path', 600, false, ['--root', '/a & b', '--no-agents']);
+  assert.match(scoped, /--root<.string><string>\/a &amp; b<.string><string>--no-agents/);
 });
 
 it('runs each configured headless adapter with bounded stdin and no GitHub token', (t) => {
@@ -368,4 +370,42 @@ it('records safe AI diagnostics and applies changed root policy to CLI reports',
     env: { HOME: dir, DAYTRACE_HOME: home, PATH: dir },
   });
   assert.equal(JSON.parse(status.stdout).last_ai_fallback.reason, 'cli_missing');
+});
+
+it('keeps the scheduled CLI runnable when the npx cache disappears', (t) => {
+  const { dir } = fixture(t);
+  const cache = path.join(dir, '_npx', 'example', 'node_modules', '@kimjinwoo', 'daytrace');
+  const home = path.join(dir, 'data');
+  fs.mkdirSync(cache, { recursive: true });
+  for (const part of ['package.json', 'bin', 'dist'])
+    fs.cpSync(path.resolve(part), path.join(cache, part), { recursive: true });
+  const oldCli = process.argv[1]!;
+  const oldHome = process.env.DAYTRACE_HOME;
+  try {
+    process.env.DAYTRACE_HOME = home;
+    process.argv[1] = path.join(cache, 'bin/daytrace.js');
+    const result = manageLaunchAgent(
+      'install',
+      true,
+      dir,
+      501,
+      () => ({ status: 0, stderr: '' }),
+      600,
+      false,
+      ['--root', dir, '--no-agents'],
+    );
+    const xml = fs.readFileSync(result.file, 'utf8');
+    assert.ok(!xml.includes('_npx'));
+    const script = path.join(home, 'launchd/bin/daytrace.js');
+    assert.ok(xml.includes(script));
+    fs.rmSync(path.join(dir, '_npx'), { recursive: true });
+    assert.equal(
+      execFileSync(process.execPath, [script, '--version'], { encoding: 'utf8' }).trim(),
+      JSON.parse(fs.readFileSync('package.json', 'utf8')).version,
+    );
+  } finally {
+    process.argv[1] = oldCli;
+    if (oldHome === undefined) delete process.env.DAYTRACE_HOME;
+    else process.env.DAYTRACE_HOME = oldHome;
+  }
 });

@@ -1,9 +1,11 @@
+import { stricter } from './core/policy.js';
+import { resolveEffectivePolicy } from './collectors/workspace.js';
 import { agentGuide, formatAgentGuide } from './skills/guide.js';
 import { compact, stats, retain, dailyMaintenance } from './retention.js';
 import { provider, type Model } from './ai/provider.js';
 import { summarize } from './ai/pipeline.js';
 import { query } from './ai/commands.js';
-import { schedule } from './skills/schedule.js';
+import { intervalSeconds, schedule } from './skills/schedule.js';
 import { installSkills, readPortable } from './skills/install.js';
 import { Remote } from './sync/gh-api.js';
 import { showTranscript, sync, pullContext } from './sync/engine.js';
@@ -68,6 +70,7 @@ export function formatHelp(version: string): string {
     '',
     '  init [--ai-provider claude|codex|antigravity|none] [--store owner/repo] [--store-account login] [--root <dir>] [--profile personal|work] [--policy full|summary-only|local-only] [--create-private]',
     '  bootstrap [--store owner/repo] [--store-account login] [--offline]  Install skills and pull context',
+    '  bootstrap --root DIR --capture [--no-agents] [--maintenance] [--schedule 10m]  Register and sync now, optionally repeat on macOS',
     '  skill install [--publish]  Install global skills, optionally save templates to the private store',
     '  doctor              Check gh auth, store repo access, agent logs, and outbox',
     '  sync                Sync local events & catalog with <user>/daytrace-store',
@@ -152,6 +155,7 @@ async function handleScanCommand(
   jsonMode: boolean,
   io: CliIo,
   capture = false,
+  setup?: { info: object; interval?: string; roots: string[] },
 ): Promise<number> {
   const rootsRes = parseFlagValues(argv, '--root');
   if (rootsRes.error) return emitError(io, jsonMode, 'invalid_argument', rootsRes.error);
@@ -288,13 +292,23 @@ async function handleScanCommand(
       result && !skipAgents && argv.includes('--maintenance')
         ? dailyMaintenance(store, paths.transcriptCacheDir, destination(cfg).remote, result.repo)
         : undefined;
+    const scheduled = setup?.interval
+      ? schedule('install', true, setup.interval, argv.includes('--maintenance'), [
+          ...setup.roots.flatMap((root) => ['--root', root]),
+          ...argv.filter((flag) => ['--no-agents', '--fast'].includes(flag)),
+        ])
+      : undefined;
+    if (!jsonMode && setup)
+      io.stdout('Bootstrap complete. ' + (scheduled ? 'Scheduled via launchd.' : '') + '\n');
     if (maintenance && !jsonMode) io.stdout(JSON.stringify(maintenance) + '\n');
     if (jsonMode) {
       io.stdout(
         JSON.stringify({
           ok: true,
           maintenance,
-          command: capture ? 'capture' : 'scan',
+          ...setup?.info,
+          scheduled,
+          command: setup ? 'bootstrap' : capture ? 'capture' : 'scan',
           ai: { ...ai, fallbacks: [...reasons] },
           sync: result,
           machine_id: machineId,
@@ -356,7 +370,7 @@ function handleRemoteSync(
   return sync(store, machine, cache, expected, remote, new Date(), roots, scope, skipAgents);
 }
 
-function handleRemote(command: string, args: readonly string[], json: boolean, io: CliIo) {
+async function handleRemote(command: string, args: readonly string[], json: boolean, io: CliIo) {
   const paths = resolveDaytracePaths();
   const existing: Partial<DaytraceConfig> = fs.existsSync(paths.configPath)
     ? JSON.parse(fs.readFileSync(paths.configPath, 'utf8'))
@@ -422,17 +436,57 @@ function handleRemote(command: string, args: readonly string[], json: boolean, i
     if (p !== undefined && p !== 'personal' && p !== 'work') throw new Error('Invalid --profile');
     if (mode !== undefined && mode !== 'full' && mode !== 'local-only' && mode !== 'summary-only')
       throw new Error('Invalid --policy');
+    const firstCapture = command === 'bootstrap' && args.includes('--capture');
+    const repeat = parseFlagValues(args, '--schedule');
+    if (repeat.error) throw new Error(repeat.error);
+    const interval = repeat.values[0];
+    if (interval && !firstCapture) throw new Error('--schedule requires bootstrap --root DIR --capture');
+    if (firstCapture) {
+      if (!roots.values.length || !expected)
+        throw new Error('bootstrap --capture requires an explicit --root and a configured --store');
+      const flags = new Set([
+        '--store',
+        '--store-account',
+        '--root',
+        '--profile',
+        '--policy',
+        '--ai-provider',
+        '--schedule',
+      ]);
+      for (let i = 0; i < args.length; i++) {
+        const arg = args[i]!;
+        if (flags.has(arg.split('=')[0]!)) {
+          if (!arg.includes('=')) i++;
+          continue;
+        }
+        if (!['--capture', '--no-agents', '--maintenance', '--json', '--fast'].includes(arg))
+          throw new Error('Unsupported bootstrap --capture option: ' + arg);
+      }
+      if (interval) {
+        intervalSeconds(interval);
+        if (process.platform !== 'darwin') throw new Error('--schedule requires macOS launchd');
+      }
+    }
     const rootsByPath = new Map(existing.workspaces?.map((w) => [w.path, w]));
     const targets = roots.values.length || command === 'bootstrap' ? roots.values : [process.cwd()];
     for (const root of targets) {
       const dir = path.resolve(root);
       if (!fs.statSync(dir).isDirectory()) throw new Error('Invalid directory: ' + dir);
-      const old = rootsByPath.get(dir);
-      rootsByPath.set(dir, {
+      const old =
+        rootsByPath.get(dir) ??
+        (firstCapture
+          ? existing.workspaces
+              ?.filter((w) => dir.startsWith(w.path + path.sep))
+              .sort((a, b) => b.path.length - a.path.length)[0]
+          : undefined);
+      const next: WorkspaceRootConfig = {
         path: dir,
         profile: p || old?.profile || 'personal',
         policy: mode || (p && p !== old?.profile ? undefined : old?.policy),
-      });
+      };
+      if (firstCapture && old)
+        next.policy = stricter(resolveEffectivePolicy(old), resolveEffectivePolicy(next));
+      rootsByPath.set(dir, next);
     }
     const machine_id = resolveOrCreateMachineId(paths);
     const config: DaytraceConfig = {
@@ -475,11 +529,20 @@ function handleRemote(command: string, args: readonly string[], json: boolean, i
         save();
         const installed = installSkills(info.repo, config.store_account, remote);
         const store = new DaytraceStore(paths.dbPath);
+        let pulled;
         try {
-          return print({ ...info, installed, pulled: pullContext(store, remote) });
+          pulled = pullContext(store, remote);
         } finally {
           store.close();
         }
+        const setupInfo = { ...info, installed, pulled };
+        if (!firstCapture) return print(setupInfo);
+        const selected = roots.values.map((root) => path.resolve(root));
+        const captureArgs = [
+          ...selected.flatMap((dir) => ['--root', dir]),
+          ...args.filter((arg) => ['--no-agents', '--maintenance', '--fast'].includes(arg)),
+        ];
+        return handleScanCommand(captureArgs, json, io, true, { info: setupInfo, interval, roots: selected });
       }
       return print({ ...info, workspaces: config.workspaces });
     } catch (err) {
@@ -603,8 +666,14 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
       return 0;
     }
 
+    if (
+      firstPositional === 'bootstrap' &&
+      argv.includes('--capture') &&
+      argv.slice(0, argv.indexOf(firstPositional)).some((arg) => arg !== '--json')
+    )
+      throw new Error('Put capture options after bootstrap');
     if (firstPositional === 'agents') {
-      const args = argv.filter(arg => arg !== '--json');
+      const args = argv.filter((arg) => arg !== '--json');
       if (args[0] !== 'agents' || args.length > 2 || !['help', '--help', '-h'].includes(args[1] ?? 'help'))
         return emitError(io, jsonMode, 'invalid_arguments', 'Usage: daytrace agents help [--json]');
       const guide = agentGuide(version);
@@ -632,7 +701,7 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
       const canPreview = firstPositional === 'gc' || firstPositional === 'archive';
       if (args.some((arg) => arg !== '--json' && !(canPreview && arg === '--dry-run')))
         throw new Error('Unexpected option for ' + firstPositional);
-      return handleRemote(firstPositional, args, jsonMode, io);
+      return await handleRemote(firstPositional, args, jsonMode, io);
     }
     if (argv.includes('--maintenance') && argv.includes('--dry-run'))
       throw new Error('Preview with archive --dry-run and gc --dry-run separately');
@@ -642,7 +711,7 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     }
 
     if (ALL_COMMANDS.includes(firstPositional)) {
-      return handleRemote(firstPositional, argv.slice(argv.indexOf(firstPositional) + 1), jsonMode, io);
+      return await handleRemote(firstPositional, argv.slice(argv.indexOf(firstPositional) + 1), jsonMode, io);
     }
 
     return emitError(

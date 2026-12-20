@@ -10,7 +10,7 @@ export function agentGuide(version: string) {
     {
       title: 'Set up only when needed',
       guidance:
-        'For an authorized setup, replace OWNER/REPO and LOGIN with the approved destination and account. If unknown, ask for them. Run bootstrap once per home, then verify with doctor. Bootstrap installs Codex, Claude Code and Antigravity skills and pulls context. It does not collect or upload logs. For fresh VMs put bootstrap in startup before skill discovery. Add --offline to defer GitHub access.',
+        'For an authorized setup, replace OWNER/REPO and LOGIN with the approved destination and account. If unknown, ask for them. Run bootstrap once per home, then verify with doctor. Bootstrap installs Codex, Claude Code and Antigravity skills and pulls context. By default it does not upload logs. To register and sync an approved Git root immediately, add --root DIR --capture. Add --no-agents for metadata only. For fresh VMs run after checkout before skill discovery. On macOS add --schedule 10m for approved recurring capture after login. Use --offline only for setup without capture.',
       commands: [cli + ' bootstrap --store OWNER/REPO --store-account LOGIN --json', cli + ' doctor --json'],
     },
     {

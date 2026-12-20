@@ -314,3 +314,13 @@ Files:
 - `.github/workflows/publish.yml`, `scripts/check-release.mjs`, `src/skills/guide.ts` (new)
 - `src/cli.ts`, `src/skills/install.ts`, `test/cli.test.ts`, `test/npx.test.ts`, `package.json`, `package-lock.json` (modified)
 - `README.md`, `docs/DESIGN.md`, `docs/REQUIREMENTS.md`, `docs/MANUAL_TEST_CHECKLIST.md`, `docs/IMPLEMENT.md` (modified)
+
+## v0.1.3
+
+- 기존 bootstrap과 최초 수집 요청을 구분하고, 제한된 범위와 반복 실행, macOS 예약 인자를 검증한다.
+- Node 24에서 65개 테스트 통과. 임시 VM의 명시적 최초 수집·재실행, 기존 bootstrap 호환, npx 캐시 제거 후 CLI 실행을 확인했다. 실제 macOS 로그인은 수동 확인 대상이다.
+
+Files:
+- `src/cli.ts`, `src/skills/guide.ts`, `src/skills/schedule.ts`, `package.json`, `package-lock.json` (modified)
+- `test/bootstrap.test.ts`, `test/phase5.test.ts`, `test/phase7.test.ts` (modified)
+- `README.md`, `docs/IMPLEMENT.md`, `docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/MANUAL_TEST_CHECKLIST.md` (modified)
