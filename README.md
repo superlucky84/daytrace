@@ -1,5 +1,21 @@
 # daytrace
 
+## Mac 자동 수집 — 최초 한 번만 실행
+
+**npm 0.1.3 이상 필요.** 0.1.2에서는 이 명령으로 최초 수집과 예약이 설정되지 않습니다. [0.1.2 설정 방법](#setup-with-012)
+
+아래는 `superlucky84` 계정용 예시입니다. GitHub CLI 인증을 마친 뒤, 기존 대화를 포함한 기록을 해당 비공개 저장소에 전송해도 되는 프로젝트 폴더에서 **아래 명령 하나만 실행하세요.** 다른 계정에서는 저장소와 로그인 이름을 모두 바꾸세요.
+
+```sh
+npx -y @kimjinwoo/daytrace bootstrap \
+  --store superlucky84/daytrace-store \
+  --store-account superlucky84 \
+  --root . --capture --maintenance \
+  --schedule 10m
+```
+
+Codex·Claude Code·Antigravity 스킬을 설치하고 현재 폴더를 등록해 즉시 수집·동기화합니다. 이후 Mac에 로그인한 동안 10분마다 수집하고, 유지 관리 시점이 되면 정리도 실행합니다. **재부팅 후에도 로그인만 하면 됩니다.** 기존 Daytrace 예약은 교체되므로 여러 폴더를 수집하려면 같은 명령에 `--root`를 폴더마다 추가하세요.
+
 Recall work across repositories and machines with Codex, Claude Code and Antigravity. Daytrace tracks Git activity, deleted branches, document locations, checkpoints and approved agent sessions in a private GitHub store.
 
 [Setup with 0.1.2](#setup-with-012) · [Cloud startup](#cloud-startup) · [Mac setup](#mac-setup) · [Agent instructions](#agent-instructions) · [Retention](#long-term-retention)
