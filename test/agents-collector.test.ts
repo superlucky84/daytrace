@@ -428,3 +428,35 @@ it('summarizes a session by its title or first request, not a mid-turn note', as
   assert.equal(ws().summary, '결제 재시도 백오프 고쳐줘', 'title is shown already, so the request stays');
   assert.equal(events()[0]?.summary, 'Fix payment retry backoff', 'newest event');
 });
+
+it('names a session by the task that follows a ctxbin context lookup', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-first-'));
+  const store = new DaytraceStore();
+  t.after(() => {
+    store.close();
+    fs.rmSync(dir, { recursive: true });
+  });
+  const claudeRoot = path.join(dir, 'claude');
+  const file = path.join(claudeRoot, 'projects', '-work', 's-2.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const line = (rec: object) => fs.appendFileSync(file, JSON.stringify({ sessionId: 's-2', cwd: dir, ...rec }) + '\n');
+  const user = (text: string, ts: string) => line({ type: 'user', timestamp: ts, message: { role: 'user', content: text } });
+  const scan = () =>
+    scanAgentLogs({ store, machineId: 'm', env: 'local', transcriptCacheDir: path.join(dir, 'cache'),
+      codexHome: path.join(dir, 'none'), claudeRoot, antigravityRoots: [], wmuxDbPath: path.join(dir, 'none') });
+  const ws = () => store.sessionWorkstream('claude', 's-2')!;
+
+  user('ctxbin으로 맥락 불러와줘', '2026-12-19T01:00:00Z');
+  await scan();
+  assert.equal(ws().summary, 'ctxbin으로 맥락 불러와줘', 'nothing better yet');
+
+  // The next capture (a later hook run) sees the real request and replaces it.
+  user('응', '2026-12-19T01:01:00Z');
+  user('결제 재시도 백오프 고쳐줘', '2026-12-19T01:02:00Z');
+  user('ctxbin 다시 불러와', '2026-12-19T01:03:00Z');
+  line({ type: 'ai-title', aiTitle: 'Load project context with ctxbin' });
+  await scan();
+  assert.equal(ws().summary, '결제 재시도 백오프 고쳐줘');
+  assert.ok(ws().prompts?.some((p) => p.text === '결제 재시도 백오프 고쳐줘'));
+  assert.ok(!ws().prompts?.some((p) => p.text.startsWith('ctxbin으로')), 'lookup request is not kept as the first request');
+});

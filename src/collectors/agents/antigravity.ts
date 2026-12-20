@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ScanCursorRecord } from '../../core/types.js';
 import type { ParseAgentFileResult } from './claude.js';
-import { measureDroppedBytes, truncateAndRedact, type DistilledTurn } from './distiller.js';
+import { measureDroppedBytes, taskPrompt, truncateAndRedact, type DistilledTurn } from './distiller.js';
 import { streamIncrementalJsonl, validCursor, isLogDirectory } from './stream.js';
 
 /**
@@ -121,7 +121,7 @@ export async function parseAntigravityLogFile(
 
     if (rec.type === 'USER_INPUT' && typeof rec.content === 'string' && rec.content.trim()) {
       const clean = truncateAndRedact(rec.content);
-      if (!firstUserPrompt) firstUserPrompt = clean;
+      firstUserPrompt = taskPrompt(firstUserPrompt, clean);
       turns.push({ role: 'user', ts, text: clean });
       return;
     }

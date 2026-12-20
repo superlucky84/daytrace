@@ -56,6 +56,28 @@ export function truncateAndRedact(text: string, maxChars: number = MAX_TURN_CHAR
   return `${scrubbed.slice(0, maxChars)}… [truncated ${scrubbed.length - maxChars} chars]`;
 }
 
+// Slash commands and command output wrappers say nothing about the task, nor does a
+// request to load earlier context with a context tool. A tool name alone is not enough:
+// "fix the ctxbin parser" is a task in the ctxbin repository.
+const COMMAND = /^\s*\/[\w:-]+(\s|$)|<command-name>|<local-command-|^Caveat: The messages below/i;
+const CONTEXT_TOOL = /\b(ctxbin|ctxloc|daytrace)\b/i;
+const LOOKUP = /load|restore|pull|context|맥락|컨텍스트|불러|조회|가져와|가져오|복원/i;
+
+/** True when a prompt or title only asks to load context or runs a command. */
+export function isContextRequest(text: string) {
+  return COMMAND.test(text) || (CONTEXT_TOOL.test(text) && LOOKUP.test(text));
+}
+
+/**
+ * Keep the first prompt that describes the task. A context request or a short reply
+ * held so far gives way to the next prompt, so a session that opens with
+ * "load my context with ctxbin" is named by what the user asked next.
+ */
+export function taskPrompt(current: string | undefined, next: string) {
+  const describes = (text: string) => !isContextRequest(text) && text.trim().length >= 6;
+  return current && describes(current) ? current : next;
+}
+
 export function measureDroppedBytes(content: unknown): number {
   if (content === null || content === undefined) return 0;
   if (typeof content === 'string') return Buffer.byteLength(content, 'utf8');

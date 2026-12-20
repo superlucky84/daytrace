@@ -33,6 +33,7 @@ import {
 } from './claude.js';
 import { defaultCodexHome, discoverCodexLogFiles, parseCodexLogFile } from './codex.js';
 import {
+  isContextRequest,
   mergeDistilledTranscript,
   readDistilledTranscriptGz,
   sanitizeTranscriptFilename,
@@ -388,9 +389,12 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     // A session summary says what the session is about. The latest reply is often a
     // mid-turn note ("let me check ...") when capture runs during a turn, and it
     // misleads whoever reads the record later, so it is only the last resort.
+    // A title that only names a context lookup ("Load ctxbin context") yields to the task.
+    const named = delta.title && !isContextRequest(delta.title) ? delta.title : undefined;
     const summaryBase =
-      delta.title ??
+      named ??
       delta.first_user_prompt ??
+      delta.title ??
       delta.last_assistant_reply ??
       `${delta.provider} session ${delta.session_id}`;
     const summaryText = redactText(summaryBase.slice(0, 240));
@@ -439,9 +443,11 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
       if (!repoPath || !absolute.startsWith(repoPath + path.sep)) return [];
       return [{ path: redactText(path.relative(repoPath, absolute)), at: updatedMs }];
     });
+    // Searchable requests: context lookups and slash commands would only add noise.
+    const task = delta.first_user_prompt && !isContextRequest(delta.first_user_prompt) ? delta.first_user_prompt : undefined;
     const prompts = [
-      ...(delta.first_user_prompt ? [{ text: redactText(delta.first_user_prompt.slice(0, 160)), at: startedMs }] : []),
-      ...(delta.title ? [{ text: redactText(delta.title.slice(0, 160)), at: updatedMs }] : []),
+      ...(task ? [{ text: redactText(task.slice(0, 160)), at: startedMs }] : []),
+      ...(named ? [{ text: redactText(named.slice(0, 160)), at: updatedMs }] : []),
     ];
     const incoming: Workstream = {
       workstream_id: wsId,
@@ -452,10 +458,7 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
       status: matchingWs?.status ?? 'active',
       status_at: updatedMs,
       // When the session title already names this workstream, the first request adds more.
-      summary:
-        ownWorkstream && delta.title && delta.first_user_prompt
-          ? redactText(delta.first_user_prompt.slice(0, 240))
-          : summaryText,
+      summary: ownWorkstream && delta.title && task ? redactText(task.slice(0, 240)) : summaryText,
       summary_rank: SUMMARY_RANK.agent,
       summary_at: updatedMs,
       ...(files.length ? { files } : {}),

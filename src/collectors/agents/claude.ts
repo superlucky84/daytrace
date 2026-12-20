@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { ScanCursorRecord } from '../../core/types.js';
 import {
   measureDroppedBytes,
+  taskPrompt,
   truncateAndRedact,
   type DistilledTurn,
   type ParsedSessionDelta,
@@ -124,7 +125,7 @@ export async function parseClaudeLogFile(
       const content = msg.content;
       if (typeof content === 'string' && content.trim()) {
         const clean = truncateAndRedact(content);
-        if (!firstUserPrompt) firstUserPrompt = clean;
+        firstUserPrompt = taskPrompt(firstUserPrompt, clean);
         turns.push({ role: 'user', ts, text: clean });
       } else if (Array.isArray(content)) {
         for (const blk of content) {
@@ -132,7 +133,7 @@ export async function parseClaudeLogFile(
           const b = blk as Record<string, unknown>;
           if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
             const clean = truncateAndRedact(b.text);
-            if (!firstUserPrompt) firstUserPrompt = clean;
+            firstUserPrompt = taskPrompt(firstUserPrompt, clean);
             turns.push({ role: 'user', ts, text: clean });
           } else if (b.type === 'tool_result') {
             turns.push({
