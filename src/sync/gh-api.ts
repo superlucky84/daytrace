@@ -23,6 +23,10 @@ export class GhError extends Error {
   }
 }
 
+export const GH_MISSING =
+  'GitHub CLI (gh) is not installed. Install it (macOS: brew install gh, others: https://cli.github.com), then run: gh auth login';
+const GH_LOGGED_OUT = 'GitHub CLI is not logged in. Run: gh auth login';
+
 function executeGh(args: string[], input?: string, token?: string) {
   const result = spawnSync('gh', args, {
     input,
@@ -41,7 +45,9 @@ function executeGh(args: string[], input?: string, token?: string) {
           : {}),
     },
   });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') throw new GhError(0, GH_MISSING);
   if (result.status !== 0) {
+    if (/gh auth login/.test(result.stderr ?? '')) throw new GhError(0, GH_LOGGED_OUT);
     const status = Number(/HTTP (\d{3})/.exec(result.stderr ?? '')?.[1] ?? 0);
     throw new GhError(
       status,
@@ -77,8 +83,11 @@ function accountTransport(account: string): Transport {
         let token: string;
         try {
           token = runGh(['auth', 'token', '--hostname', 'github.com', '--user', account]).trim();
-        } catch {
-          throw new Error('GitHub login unavailable for ' + account);
+        } catch (error) {
+          if (error instanceof GhError && error.message === GH_MISSING) throw error;
+          throw new Error(
+            'GitHub CLI is not logged in as ' + account + '. Run: gh auth login (sign in as ' + account + '; gh auth status lists accounts)',
+          );
         }
         if (!token) throw new Error('No GitHub credential for ' + account);
         selected = (a, body) => executeGh(a, body, token);

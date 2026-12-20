@@ -352,3 +352,40 @@ it('adds checkouts a cloud session used outside the checkout folder', (t) => {
   assert.equal(next.adopted, undefined);
   assert.ok(next.repos.some((r: { repo_id: string }) => r.repo_id === 'github.com/demo/other'));
 });
+
+it('explains missing or logged-out GitHub CLI and uploads on the next automatic capture', (t) => {
+  const w = world(t);
+  const dev = path.join(w.home, 'dev');
+  w.repo(path.join(dev, 'alpha'), 'alpha');
+  const args = ['setup', '--store', 'personal/memory', '--store-account', 'personal', '--personal', dev];
+  // No gh on PATH at all: only git is reachable.
+  const bare = path.join(w.dir, 'bare');
+  fs.mkdirSync(bare);
+  const git = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  fs.symlinkSync(git, path.join(bare, 'git'));
+  const missing = w.run(args, { code: 1, env: { PATH: bare } });
+  assert.match(missing.message, /gh\) is not installed.*gh auth login/);
+  assert.match(missing.next, /next automatic capture uploads/);
+  assert.equal(missing.capture.repos.length, 1, 'indexed locally anyway');
+  // gh installed but never logged in.
+  const loggedOut = path.join(w.dir, 'logged-out');
+  fs.mkdirSync(loggedOut);
+  fs.writeFileSync(
+    path.join(loggedOut, 'gh'),
+    '#!/bin/sh\necho "To get started with GitHub CLI, please run:  gh auth login" >&2\nexit 4\n',
+    { mode: 0o700 },
+  );
+  const out = w.run(args, { code: 1, env: { PATH: loggedOut + path.delimiter + bare } });
+  assert.match(out.message, /not logged in as personal\. Run: gh auth login/);
+  assert.equal(fs.existsSync(path.join(w.store, 'events')), false);
+
+  // After logging in, the next unattended capture uploads what setup indexed.
+  const later = w.run(['capture', '--scheduled', '--maintenance']);
+  assert.equal(later.sync.outbox, 0);
+  const machine = JSON.parse(fs.readFileSync(path.join(w.env.DAYTRACE_HOME!, 'config.json'), 'utf8')).machine_id;
+  const text = fs
+    .readdirSync(path.join(w.store, 'events', machine))
+    .map((f) => fs.readFileSync(path.join(w.store, 'events', machine, f), 'utf8'))
+    .join('');
+  assert.ok(text.includes('github.com/demo/alpha'));
+});

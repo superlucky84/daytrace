@@ -239,8 +239,10 @@ export async function runSetup(args: readonly string[]): Promise<SetupResult> {
   );
   if (capture) human.push('  first capture: ' + capture.repos.length + ' repo(s), ' + capture.sessions + ' session(s)');
   if (offline) human.push('  offline: indexed locally; the next capture uploads.');
-  if (error) human.push('  remote: ' + error);
-  else human.push('Done. Check anytime with: daytrace doctor');
+  if (error) {
+    human.push('  remote: ' + error);
+    human.push(NEXT_STEP);
+  } else human.push('Done. Check anytime with: daytrace doctor');
 
   return {
     code: error ? 1 : 0,
@@ -261,11 +263,14 @@ export async function runSetup(args: readonly string[]): Promise<SetupResult> {
       pulled: connected?.pulled,
       capture,
       offline,
-      ...(error ? { error: 'remote_unavailable', message: error } : {}),
+      ...(error ? { error: 'remote_unavailable', message: error, next: NEXT_STEP } : {}),
       warnings,
     },
   };
 }
+
+const NEXT_STEP =
+  'Local setup is done (folders, skills, hooks, schedule). Fix GitHub access, then the next automatic capture uploads; or run the same setup command again to upload now.';
 
 function cloudRoot(args: readonly string[]) {
   const given = values(args, '--root')[0];
