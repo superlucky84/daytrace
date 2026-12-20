@@ -1,3 +1,4 @@
+import { agentGuide, formatAgentGuide } from './skills/guide.js';
 import { compact, stats, retain, dailyMaintenance } from './retention.js';
 import { provider, type Model } from './ai/provider.js';
 import { summarize } from './ai/pipeline.js';
@@ -37,6 +38,7 @@ const DEFAULT_IO: CliIo = {
 const MEMORY = ['recent', 'recall', 'show', 'checkpoint', 'brief', 'report'];
 const MAINTENANCE = ['stats', 'gc', 'archive', 'compact'];
 const ALL_COMMANDS = [
+  'agents',
   'scan',
   'init',
   'doctor',
@@ -60,6 +62,7 @@ export function formatHelp(version: string): string {
     '  daytrace --help | -h',
     '',
     'Implemented commands:',
+    '  agents help [--json]  Agent setup, recall, checkpoint and capture guide',
     '  scan [--root <dir>] [--profile personal|work] [--policy full|summary-only|local-only] [--gh-pr] [--no-agents]',
     '                      Incrementally scan Git repos, deleted branches, docatlas docs, and 3-agent logs',
     '',
@@ -597,6 +600,15 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
       } else {
         io.stdout(`${version}\n`);
       }
+      return 0;
+    }
+
+    if (firstPositional === 'agents') {
+      const args = argv.filter(arg => arg !== '--json');
+      if (args[0] !== 'agents' || args.length > 2 || !['help', '--help', '-h'].includes(args[1] ?? 'help'))
+        return emitError(io, jsonMode, 'invalid_arguments', 'Usage: daytrace agents help [--json]');
+      const guide = agentGuide(version);
+      io.stdout((jsonMode ? JSON.stringify(guide) : formatAgentGuide(guide)) + '\n');
       return 0;
     }
 

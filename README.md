@@ -1,6 +1,14 @@
 # daytrace
 Personal cross-repo working memory for developers and AI coding agents — track git activity, deleted branches, docs, and Claude/Codex/Antigravity sessions across machines.
 
+## Let an agent set up Daytrace
+
+Give Codex, Claude Code or Antigravity this instruction along with the approved private repository and GitHub login.
+
+> Run `npx -y @kimjinwoo/daytrace agents help` and follow the guide. Reuse my configured store. If setup is needed, use OWNER/REPO and LOGIN. Do not upload anything until the export policy is clear.
+
+The guide can be read before setup. Add `--json` for a list of steps and commands. Reading help does not install skills, sign in to GitHub or collect logs. To reuse the instruction in fresh environments, put it in the agent's persistent instructions.
+
 ## Set up with npx
 
 Use Node.js 24 LTS, npm and an authenticated GitHub CLI. Node.js 22.13+ enables SQLite by default. Older Node 22 builds that gate SQLite require the experimental SQLite flag. Use a private store you control. Replace OWNER and LOGIN with the repository owner and the GitHub account authorized to access it.
@@ -46,7 +54,7 @@ With a fixed store, omitting `--store-account` lets an authorized active account
 For ephemeral VMs, configure the following command once in the environment startup script. Run it as the agent user before skills are discovered.
 
 ```sh
-npx -y @kimjinwoo/daytrace@0.1.1 bootstrap --store OWNER/daytrace-store --store-account LOGIN --offline
+npx -y @kimjinwoo/daytrace@0.1.2 bootstrap --store OWNER/daytrace-store --store-account LOGIN --offline
 ```
 
 The offline flag skips GitHub setup requests. npm still requires the package in its cache or network access. Bootstrap does not upload logs, register a workspace or create a repository. After authentication the skill uses `recent --pull` to load context. Keep credentials in the environment's secret manager.
@@ -118,3 +126,27 @@ After sync succeeds, archive and gc each check up to 25 eligible remote candidat
 Check the JSON `maintenance` array for per-job errors. Successful sync remains successful when a maintenance job fails. The next eligible capture retries failed jobs. Abrupt termination can delay maintenance until the next capture and a stale lock expires after 30 minutes.
 
 For unattended runs on macOS, use `daytrace schedule install --interval 10m --maintenance`. Reinstall without `--maintenance` to disable the scheduler's cleanup. External schedulers can run `daytrace capture --scheduled --maintenance` with registered workspaces.
+
+
+## Publish from a version tag
+
+Once per npm package, a maintainer with npm 2FA registers the exact workflow filename from an authenticated terminal.
+
+```sh
+npx -y npm@11.15.0 trust github @kimjinwoo/daytrace --repo superlucky84/daytrace --file publish.yml --allow-publish
+npx -y npm@11.15.0 trust list @kimjinwoo/daytrace
+```
+
+Restrict release tag creation and workflow edits to trusted maintainers. The workflow uses GitHub-hosted runners and OIDC. No npm token secret is required. For each new release, update both manifest versions on main and push a matching stable tag. From a clean, up-to-date main checkout:
+
+```sh
+npm version patch --no-git-tag-version
+git add package.json package-lock.json
+git commit -m "Bump npm package version"
+git push origin main
+tag="v$(node -p 'require("./package.json").version')"
+git tag "$tag"
+git push origin "$tag"
+```
+
+Only the tag push starts `.github/workflows/publish.yml`. It checks main ancestry and version, runs the complete suite, then publishes the tested tarball with provenance. If authentication fails before publication, fix the trust configuration and rerun the failed job in Actions. Published npm versions are immutable.

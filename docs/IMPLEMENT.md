@@ -302,3 +302,15 @@ Files:
 Files:
 - `package.json`, `package-lock.json`, `scripts/bootstrap.sh`, `src/cli.ts`, `src/core/version.ts`, `src/skills/install.ts` (modified)
 - `test/bootstrap.test.ts`, `test/npx.test.ts`, `README.md`, `docs/IMPLEMENT.md`, `docs/DESIGN.md`, `docs/REQUIREMENTS.md`, `docs/MANUAL_TEST_CHECKLIST.md` (modified)
+
+## v0.1.2
+
+- 에이전트 전용 도움말과 태그 배포를 구현한다. 로컬 테스트와 공개 npm 게시 검증을 구분한다.
+
+- Node 24에서 64개 테스트 통과. actionlint 검증과 버전 일치·불일치 테스트를 통과했다. GitHub에서 publish.yml 활성화를 확인했다. 최초 공개 배포는 npm 신뢰 등록 후 확인한다.
+- 0.1.1의 공개 tarball 무결성, 빈 홈 설치와 recent 실행을 확인했다.
+
+Files:
+- `.github/workflows/publish.yml`, `scripts/check-release.mjs`, `src/skills/guide.ts` (new)
+- `src/cli.ts`, `src/skills/install.ts`, `test/cli.test.ts`, `test/npx.test.ts`, `package.json`, `package-lock.json` (modified)
+- `README.md`, `docs/DESIGN.md`, `docs/REQUIREMENTS.md`, `docs/MANUAL_TEST_CHECKLIST.md`, `docs/IMPLEMENT.md` (modified)

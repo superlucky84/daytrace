@@ -118,3 +118,8 @@
 ## v0.1.1 npm 배포
 
 RQ-16의 기본 배포 경로는 공개 npm이다. 로컬과 클라우드에서 npx 한 번으로 스킬 3종을 설정하고, 모든 스킬 명령은 전역 CLI 없이 실행한다.
+
+## v0.1.2 에이전트 안내와 태그 배포
+
+- 로컬·클라우드에서 `npx @kimjinwoo/daytrace agents help`로 설치, 조회, 허용된 수집, 오류 대응 절차를 확인한다. 도움말은 설정 변경이나 GitHub 인증 없이 동작한다.
+- main에 포함된 정식 버전 태그를 푸시하면 검증한 패키지를 GitHub Actions의 npm Trusted Publishing으로 공개한다.

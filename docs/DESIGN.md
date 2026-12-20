@@ -249,3 +249,8 @@ Codex, Claude Code, Antigravity의 공통 스킬은 허용된 종료 작업에�
 ## v0.1.1 npm 배포
 
 DC-08에 따라 빌드된 dist와 bin을 npm에 배포한다. bootstrap과 skill install은 실행 패키지 버전을 읽어 각 명령을 npx -y @kimjinwoo/daytrace@VERSION 형식으로 생성한다. 새 VM은 환경 초기화 시 bootstrap을 호출한다.
+
+## v0.1.2 배포 계약
+
+- `agents help`는 공통 절차를 텍스트와 JSON으로 출력한다. 저장소와 계정은 사용자 설정에서 결정한다. 예시 문자열은 기본값으로 사용하지 않는다.
+- `publish.yml`은 vMAJOR.MINOR.PATCH 태그와 패키지 버전, main 포함 여부를 검사한다. 빌드 작업은 읽기 전용이며 게시 작업에만 id-token 쓰기 권한을 준다. 게시 작업은 전달받은 tarball을 그대로 공개하며 장기 npm 토큰을 저장하지 않는다.

@@ -68,6 +68,11 @@ it('bootstraps three version-pinned skills from a clean npx cache without a glob
   assert.equal(await run('@kimjinwoo/daytrace', '--version'), version);
   assert.ok(downloads > 0);
   assert.match(await run('@kimjinwoo/daytrace', '--help'), /bootstrap/);
+  const guide = JSON.parse(await run('@kimjinwoo/daytrace', 'agents', 'help', '--json'));
+  assert.equal(guide.command, 'agents help');
+  assert.equal(guide.version, version);
+  assert.equal(fs.existsSync(path.join(home, '.config/daytrace')), false);
+  assert.equal(fs.existsSync(path.join(home, '.local/share/daytrace')), false);
   const result = JSON.parse(
     await run(
       '@kimjinwoo/daytrace',
@@ -83,7 +88,9 @@ it('bootstraps three version-pinned skills from a clean npx cache without a glob
   assert.equal(result.installed.length, 3);
   for (const file of result.installed) {
     const body = fs.readFileSync(file, 'utf8');
-    assert.ok(body.includes('npx -y @kimjinwoo/daytrace@' + version + ' capture --root . --maintenance --json'));
+    assert.ok(
+      body.includes('npx -y @kimjinwoo/daytrace@' + version + ' capture --root . --maintenance --json'),
+    );
   }
   assert.ok(JSON.parse(await run('@kimjinwoo/daytrace@' + version, 'recent', '--fast', '--json')).ok);
 });

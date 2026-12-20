@@ -51,6 +51,7 @@ export function installSkills(repo: string, account?: string, remote?: Remote, p
     '---',
     marker,
     '# Daytrace',
+    `For setup and recovery instructions, run ${cli} agents help --json.`,
     'Fixed private store: ' +
       repo +
       '. Authentication: ' +

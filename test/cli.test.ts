@@ -105,3 +105,20 @@ it('fails closed on mistyped maintenance previews', async () => {
     assert.equal((await captureCli(argv)).code, 1);
   }
 });
+
+it('guides agents without configuring the store and rejects unknown subcommands', async () => {
+  const text = await captureCli(['agents', 'help']);
+  assert.equal(text.code, 0);
+  for (const name of ['Claude Code', 'Codex', 'Antigravity', 'bootstrap', '--no-agents', 'sync.outbox'])
+    assert.ok(text.stdout.includes(name));
+  assert.equal((await captureCli(['agents', '--help'])).stdout, text.stdout);
+  const json = await captureCli(['agents', 'help', '--json']);
+  assert.equal(json.stderr, '');
+  const guide = JSON.parse(json.stdout);
+  assert.ok(
+    guide.steps.every((s: { commands: string[] }) =>
+      s.commands.every((cmd) => cmd.startsWith('npx -y @kimjinwoo/daytrace@' + readPackageVersion() + ' ')),
+    ),
+  );
+  assert.equal((await captureCli(['agents', 'install', '--json'])).code, 1);
+});
