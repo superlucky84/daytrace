@@ -95,6 +95,25 @@ esac
   assert.equal(run('sync').writes, 0);
 });
 
+it('rejects mistyped options before collecting or configuring anything', async () => {
+  for (const argv of [
+    ['scan', '--profle', 'work', '--json'],
+    ['scan', '--no-agnets', '--json'],
+    ['scan', 'stray', '--json'],
+    ['scan', '--maintenance', '--json'],
+    ['capture', '--maintenence', '--json'],
+    ['capture', '--related-roots', '.', '--json'],
+    ['init', '--porfile', 'work', '--json'],
+    ['bootstrap', '--offlne', '--json'],
+    ['doctor', '--verbose', '--json'],
+    ['sync', '--force', '--json'],
+  ]) {
+    const result = await captureCli(argv);
+    assert.equal(result.code, 1, argv.join(' '));
+    assert.match(JSON.parse(result.stdout).message, /Unknown option|Unexpected argument/);
+  }
+});
+
 it('fails closed on mistyped maintenance previews', async () => {
   for (const argv of [
     ['gc', '--dryrun'],
@@ -109,7 +128,7 @@ it('fails closed on mistyped maintenance previews', async () => {
 it('guides agents without configuring the store and rejects unknown subcommands', async () => {
   const text = await captureCli(['agents', 'help']);
   assert.equal(text.code, 0);
-  for (const name of ['Claude Code', 'Codex', 'Antigravity', 'bootstrap', '--no-agents', 'sync.outbox'])
+  for (const name of ['Claude Code', 'Codex', 'Antigravity', ' setup ', 'cloud-init', '--no-agents', 'sync.outbox'])
     assert.ok(text.stdout.includes(name));
   assert.equal((await captureCli(['agents', '--help'])).stdout, text.stdout);
   const json = await captureCli(['agents', 'help', '--json']);

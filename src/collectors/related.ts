@@ -61,7 +61,7 @@ export function relatedCapture(
     }
   }
 
-  function link(sources: ReadonlySet<string>, session: string, time: number) {
+  function link(sources: ReadonlySet<string>, session: string, time: number, prefer?: string) {
     if (sources.size < 2) return;
     const paths = new Set<string>();
     for (const file of sources) {
@@ -69,7 +69,9 @@ export function relatedCapture(
       if (!dir) return;
       paths.add(dir);
     }
-    const anchor = [...paths].find((dir) => initial.has(dir));
+    const anchor =
+      [...paths].find((dir) => prefer !== undefined && initial.get(dir)?.repo_id === prefer) ??
+      [...paths].find((dir) => initial.has(dir));
     if (!anchor || paths.size < 2) return;
     const ids = new Map<string, string>();
     for (const dir of paths) {

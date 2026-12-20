@@ -2,7 +2,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { withEventId } from '../core/event-id.js';
 import { redactText } from '../core/redaction.js';
-import type { EnvKind, Workstream } from '../core/types.js';
+import { SUMMARY_RANK, type EnvKind, type Workstream } from '../core/types.js';
 import type { DaytraceStore } from '../store/db.js';
 import { cluster, DAY, recall, shareable } from './pipeline.js';
 import { ask, card, TOP_K, type Model } from './provider.js';
@@ -80,7 +80,10 @@ function checkpoint(
       workstream_id: wsId,
       title: previous?.title ?? summary.slice(0, 80),
       summary,
+      summary_rank: SUMMARY_RANK.curated,
+      summary_at: now,
       status: 'active',
+      status_at: now,
       open_items: [],
       decisions: [summary],
       tags: ['checkpoint'],

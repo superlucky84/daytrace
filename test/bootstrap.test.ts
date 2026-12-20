@@ -62,7 +62,7 @@ esac
     assert.match(body, /personal\/memory/);
     for (const command of [
       'doctor',
-      'bootstrap',
+      'setup',
       'recent',
       'recall',
       'show',
@@ -71,8 +71,10 @@ esac
       'capture',
     ])
       assert.ok(body.includes('npx -y @kimjinwoo/daytrace@' + readPackageVersion() + ' ' + command));
-    assert.match(body, /capture --root \. --maintenance --json/);
-    assert.match(body, /capture --root \. --no-agents --json/);
+    assert.match(body, /capture --maintenance --json/);
+    assert.match(body, /capture --no-agents --json/);
+    assert.match(body, / setup --store /);
+    assert.doesNotMatch(body, /capture --root \. --maintenance/);
     assert.doesNotMatch(body, /scoped|untrusted/);
   }
   assert.deepEqual(run(['bootstrap']).installed, installed);

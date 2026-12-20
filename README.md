@@ -1,95 +1,79 @@
 # daytrace
 
-## Mac 자동 수집 — 최초 한 번만 실행
+Codex·Claude Code·Antigravity로 여러 저장소와 컴퓨터를 오가며 하던 일을 다시 찾게 해 주는 개인 작업 기억입니다. Git 활동, 삭제된 브랜치, 문서 위치, 체크포인트와 승인된 에이전트 대화를 **본인의 비공개 GitHub 저장소** 하나에 모읍니다.
 
-**npm 0.1.3 이상 필요.** 0.1.2에서는 이 명령으로 최초 수집과 예약이 설정되지 않습니다. [0.1.2 설정 방법](#setup-with-012)
+[로컬](#1-로컬-컴퓨터--한-번만) · [클라우드](#2-클라우드--환경-설정에-한-번) · [확인](#3-확인) · [찾기](#찾기) · [자동 수집 범위](#자동-수집-범위와-한계) · [이전 버전](#previous-versions-012013)
 
-아래는 `superlucky84` 계정용 예시입니다. GitHub CLI 인증을 마친 뒤, 기존 대화를 포함한 기록을 해당 비공개 저장소에 전송해도 되는 프로젝트 폴더에서 **아래 명령 하나만 실행하세요.** 다른 계정에서는 저장소와 로그인 이름을 모두 바꾸세요.
+## 시작하기 (0.1.4 이상)
 
-```sh
-npx -y @kimjinwoo/daytrace bootstrap \
-  --store superlucky84/daytrace-store \
-  --store-account superlucky84 \
-  --root . --capture --maintenance \
-  --schedule 10m
-```
+준비물: Node.js 22.13 이상, 로그인된 GitHub CLI(`gh auth login`), 기록을 모을 **비공개** 저장소 하나(예: `OWNER/daytrace-store`). 아래 `OWNER/daytrace-store`와 `LOGIN`(그 저장소에 접근하는 GitHub 로그인)을 본인 값으로 바꾸세요. 저장소가 아직 없고 소유자가 `LOGIN`이면 명령 끝에 `--create-private`를 붙여 만들 수 있습니다.
 
-Codex·Claude Code·Antigravity 스킬을 설치하고 현재 폴더를 등록해 즉시 수집·동기화합니다. 이후 Mac에 로그인한 동안 10분마다 수집하고, 유지 관리 시점이 되면 정리도 실행합니다. **재부팅 후에도 로그인만 하면 됩니다.** 기존 Daytrace 예약은 교체되므로 여러 폴더를 수집하려면 같은 명령에 `--root`를 폴더마다 추가하세요.
+### 1. 로컬 컴퓨터 — 한 번만
 
-Recall work across repositories and machines with Codex, Claude Code and Antigravity. Daytrace tracks Git activity, deleted branches, document locations, checkpoints and approved agent sessions in a private GitHub store.
-
-[Setup with 0.1.2](#setup-with-012) · [Cloud startup](#cloud-startup) · [Mac setup](#mac-setup) · [Agent instructions](#agent-instructions) · [Retention](#long-term-retention)
-
-**Check the published version** with `npm view @kimjinwoo/daytrace version`. Use the two commands below for `0.1.2`. The one-command examples require `0.1.3` or later. Earlier versions can accept the extra flags without starting collection.
-
-Use Node.js 24 LTS, npm and an authenticated GitHub CLI. Node.js 22.13+ enables SQLite by default. Replace `OWNER/daytrace-store` with your private GitHub repository and `LOGIN` with the GitHub account that has access. The npm scope `@kimjinwoo` stays the same.
-
-**Before uploading**, choose an approved repository. New personal roots default to full sync, including existing distilled sessions. For authorized work metadata only, use `--profile work` on the root and `--no-agents` on each capture. See [export policies](#sync-with-a-private-github-store).
-
-## Setup with 0.1.2
-
-Run these commands from the intended Git repository. On **0.1.2**, setup and first capture are separate. The first command registers the root, installs all three skills and pulls existing context. The second scans and syncs the selected root.
+터미널의 **어느 폴더에서 실행해도 됩니다.** 기록할 프로젝트들이 들어 있는 상위 폴더를 지정하세요.
 
 ```sh
-npx -y @kimjinwoo/daytrace@0.1.2 bootstrap \
-  --store OWNER/daytrace-store --store-account LOGIN --root . --json &&
-npx -y @kimjinwoo/daytrace@0.1.2 capture --root . --maintenance --json
+npx -y @kimjinwoo/daytrace@latest setup --store OWNER/daytrace-store --store-account LOGIN --personal ~/dev
 ```
 
-For a fresh cloud VM, put both commands in its startup script after checkout and authentication. Run them as the agent user, in the approved repository. For setup without collection, omit the trailing `&&` and the second command.
+- `--personal DIR`: 그 아래 모든 Git 저장소(4단계 깊이까지)를 대화까지 전체 동기화합니다. 폴더마다 반복할 수 있습니다. 올리면 안 되는 저장소는 이 폴더들 밖에 두세요.
+- 하는 일: 폴더 등록 → Codex·Claude Code·Antigravity 스킬 설치 → Claude Code 훅 설치(응답이 끝날 때마다 백그라운드 수집) → 첫 수집·업로드 → macOS면 10분마다와 로그인 직후 자동 수집 예약.
+- **재부팅 후에는 할 일이 없습니다.** macOS는 로그인하면 다시 돌고, 에이전트를 열어 둘 필요도 없습니다. 다른 OS는 Claude Code 훅이 수집합니다.
+- 폴더를 추가하려면 같은 명령을 `--personal 새폴더`로 다시 실행하세요. 기존 폴더와 제한은 유지됩니다.
+- 대화를 올리지 않으려면 `--no-agents`(Git·문서·체크포인트만, 이후 자동 수집에도 적용, 해제는 `--agents`). 예약 간격은 `--every 30m`, 예약이나 훅이 필요 없으면 `--no-schedule`, `--no-hooks`.
 
-## Cloud startup
+### 2. 클라우드 — 환경 설정에 한 번
 
-**Requires 0.1.3 or later.** Use this single command instead of the two above. Run it at the start of each fresh environment, before the agent loads skills. If the startup directory varies, replace `.` with the absolute checkout path. Avoid a workspace parent containing unrelated repositories.
+Claude Code on the web 기준입니다. 세션 제목 표시줄의 클라우드 환경 메뉴에서 **Edit**를 엽니다.
+
+1. **Setup script**에 다음 한 줄을 넣습니다.
+
+   ```sh
+   npx -y @kimjinwoo/daytrace@0.1.4 cloud-init --store OWNER/daytrace-store --store-account LOGIN
+   ```
+
+2. **Repositories**에 `OWNER/daytrace-store`를 추가하고, 새 세션을 그 저장소가 선택된 상태로 시작합니다. Default 환경에는 이 목록이 없으니 새 환경을 만드세요. 이 저장소에도 Claude GitHub App이 설치되어 있어야 합니다.
+
+- 시작 스크립트는 체크아웃들이 들어 있는 폴더에서 실행되고, **그 폴더 전체**를 수집 범위로 등록합니다. 어느 저장소에서 대화를 시작하든, 도중에 다른 저장소로 옮겨 가든 모두 수집합니다.
+- 수집은 Claude Code 훅이 응답이 끝날 때마다(최소 60초 간격) 백그라운드에서 하고, 세션이 끝날 때 한 번 더 합니다. 시작 스크립트 시점에 저장소에 접근하지 못해도 실패하지 않으며 세션 안에서 다시 시도합니다.
+- 버전(`@0.1.4`)을 고정하면 캐시된 환경과 설치된 스킬의 버전이 일치합니다. 새 버전으로 올릴 때 이 숫자만 바꾸세요.
+- 다른 클라우드 VM에서는 체크아웃 후 같은 명령을 실행하고, 필요하면 `--root 체크아웃들의_상위폴더`를 붙이세요.
+
+### 3. 확인
 
 ```sh
-npx -y @kimjinwoo/daytrace@0.1.3 bootstrap \
-  --store OWNER/daytrace-store --store-account LOGIN \
-  --root . --capture --maintenance --json
+npx -y @kimjinwoo/daytrace@latest doctor
 ```
 
-Startup captures work already on disk. For work created **after startup**, the agent skill requests another capture before handoff. A temporary VM may not expose native chat logs or run an exit hook. Save a checkpoint and sync before discarding it. See [recall and checkpoints](#recall-and-checkpoint-work).
+`repo`·`login`이 맞는지, `hooks.events`에 `Stop`과 `SessionEnd`가 있는지, `last_capture.ok`가 `true`이고 `outbox`가 `0`인지 봅니다. 클라우드에서 원격 연결이 실패하면 응답의 `hint`를 따르세요. 백그라운드 수집 기록은 `~/.local/share/daytrace/logs/capture.log`(macOS 예약은 `launchd.log`)에 남습니다.
 
-## Mac setup
+### 찾기
 
-**Requires 0.1.3 or later.** Run once from the approved repository in a macOS login session. This captures immediately and installs a user LaunchAgent for subsequent runs.
+에이전트에게 "저번에 결제 재시도 손대던 거 어디였지?"처럼 물으면 설치된 스킬이 아래 명령을 씁니다. 직접 실행해도 됩니다.
 
 ```sh
-npx -y @kimjinwoo/daytrace@0.1.3 bootstrap \
-  --store OWNER/daytrace-store --store-account LOGIN \
-  --root . --capture --maintenance --schedule 10m --json
+npx -y @kimjinwoo/daytrace@latest recent --pull
+npx -y @kimjinwoo/daytrace@latest recall "결제 재시도"
+npx -y @kimjinwoo/daytrace@latest show WORKSTREAM_ID
+npx -y @kimjinwoo/daytrace@latest checkpoint "결정과 남은 일"
 ```
 
-- **After reboot**, log in normally. The job resumes every ten minutes. You do not need to rerun setup or keep an agent open.
-- Omit `--schedule 10m` for a single capture. This leaves any existing schedule in place. To stop the job, run `npx -y @kimjinwoo/daytrace schedule uninstall`.
-- One schedule is shared by the user. Replacing it updates the roots and flags. Repeat `--root` for each approved folder. Reinstall after moving Node.js or upgrading the scheduled CLI. Version 0.1.3 copies the scheduled CLI out of the temporary npx cache.
+`recall`은 작업 제목·요약뿐 아니라 최근 커밋 제목, 바뀐 파일 경로, 대화의 첫 요청과 Claude Code가 붙인 세션 제목도 검색합니다.
 
-**Still on 0.1.2?** After the two setup commands above, use the following command to schedule **all registered roots**. Review them first. On this version the scheduled executable can disappear if you clear the npx cache. Rerun the schedule command if that happens.
+### 자동 수집 범위와 한계
 
-```sh
-npx -y @kimjinwoo/daytrace@0.1.2 schedule install --interval 10m --maintenance
-```
+| 환경 | 자동 수집 |
+| --- | --- |
+| macOS 로컬 | 10분마다 + 로그인 직후(launchd), Claude Code 응답마다 |
+| Linux·Windows 로컬 | Claude Code 응답마다(훅). 예약 실행은 없습니다 |
+| Claude Code 클라우드 | 응답마다 + 세션 종료 시(훅) |
+| Codex·Antigravity | 훅이 없어 스킬 지시(`capture`) 또는 macOS 예약으로 수집 |
 
-## 여러 저장소를 오가는 작업 (0.1.3 배포 후)
-
-`lithent`에서 시작해 `state-ref`까지 수정한다면 두 저장소를 체크아웃한 뒤 아래처럼 등록하세요. 두 곳 모두 개인 기록의 전체 동기화를 승인한 경우에만 사용하세요. 새 클라우드 환경에서는 시작 스크립트에 넣고, Mac에서 두 곳을 주기적으로 수집하려면 끝에 `--schedule 10m`을 추가하세요.
-
-```sh
-# lithent 폴더에서 실행
-npx -y @kimjinwoo/daytrace@0.1.3 bootstrap \
-  --store superlucky84/daytrace-store --store-account superlucky84 \
-  --root . --root ../state-ref --capture --maintenance --json
-```
-
-이후 `capture --root .`는 새로 읽은 세션의 작업 디렉터리와 도구가 기록한 파일 경로를 확인합니다. 두 저장소를 함께 사용했다면 브랜치, 최근 커밋과 문서 경로를 한 작업으로 연결합니다. `recall state-ref` 또는 `show <related.workstreams의 ID>`로 찾을 수 있습니다. 혼합 세션의 대화는 로컬에만 남고, 추가로 찾은 저장소의 다른 대화나 체크포인트는 함께 보내지 않습니다. 이미 전송된 기록은 소급 삭제하지 않습니다.
-
-클라우드에서 세션 로그가 없거나 경로가 셸 명령 문자열에만 있으면 에이전트가 종료 전에 다음처럼 관련 저장소를 직접 지정합니다. `--related-root`는 반복할 수 있습니다. `--no-agents`는 대화 로그를 읽지 않습니다.
-
-```sh
-npx -y @kimjinwoo/daytrace@0.1.3 capture --root . --related-root ../state-ref --no-agents --json
-```
-
-등록되지 않은 경로, 회사용 또는 제한된 저장소가 섞이면 자동 연결하지 않습니다. 시작 스크립트만으로는 이후 작업이 기록되지 않으므로 임시 환경이 사라지기 전에 수집이 필요합니다. 커밋 전 변경 내용은 별도로 백업되지 않습니다.
+- 여러 저장소를 오간 대화는 관련 저장소가 **모두 등록된 폴더 안**이면 시작 저장소의 대화로 업로드합니다.
+- 작업 중 건드린 저장소 밖 파일은 판정에 쓰지 않습니다: 홈의 설정 파일(`~/.zshrc`, `~/.tmux.conf`), `~/.config/nvim` 같은 숨김 폴더의 설정 저장소, dotfiles 저장소인 홈 폴더, `/etc`·`/opt`·패키지 캐시, `/tmp`의 임시 파일과 임시 복제. 홈 폴더에서 대화를 시작해 저장소로 옮겨 가도 그 저장소의 대화가 됩니다.
+- 대화가 로컬에만 남는 경우는 **등록하지 않은 프로젝트 저장소**(예: `~/src/other`)나 `init --profile work`·`--policy`로 제한한 폴더를 건드렸을 때뿐입니다. 클라우드에서는 로컬에만 남은 대화가 VM과 함께 사라지니, 쓰는 저장소는 체크아웃 폴더에 두세요. 이전 버전에서 로컬에만 남긴 대화는 그대로입니다.
+- 커밋하지 않은 변경 내용 자체는 백업하지 않습니다. 임시 VM이 갑자기 사라지면 마지막 응답 이후 기록이 빠질 수 있습니다.
+- 정책을 바꿔도 이미 올린 기록은 지워지지 않습니다.
 
 ## Check the result
 
@@ -99,7 +83,7 @@ npx -y @kimjinwoo/daytrace doctor --json
 npx -y @kimjinwoo/daytrace recent --fast --json
 ```
 
-Check the expected `repo` and `login` in `doctor`. In the capture response, check `repos_scanned`, `sync.outbox` and any `maintenance` errors. A successful upload with no pending items reports `sync.outbox: 0`. On macOS, `scheduled.file` identifies the installed LaunchAgent when scheduling was requested.
+Check the expected `repo` and `login` in `doctor`, plus `hooks`, `schedule`, `roots` and `last_capture` (`at`, `ok`, `trigger`, `error`, `outbox`). In a capture response, check `repos_scanned`, `sync.outbox` and any `maintenance` errors. A successful upload with no pending items reports `sync.outbox: 0`.
 
 ## Agent instructions
 
@@ -109,7 +93,7 @@ Give Codex, Claude Code or Antigravity this instruction with the approved privat
 
 Use `agents help --json` for structured steps. Help works before setup and does not install skills, sign in to GitHub or collect logs. Put the instruction in persistent agent settings to reuse it across environments.
 
-The installed skills pin the npm version that installed them. Refresh them with `npx -y @kimjinwoo/daytrace@latest bootstrap --store OWNER/daytrace-store --store-account LOGIN`. Update all clients before enabling automatic maintenance.
+The installed skills pin the npm version that installed them. Refresh them by running `setup` again (cloud: change the version in the setup script). Update all clients before enabling automatic maintenance.
 
 ## Sync with a private GitHub store
 
@@ -125,7 +109,7 @@ daytrace show SESSION_OR_WORKSTREAM_ID --transcript
 
 If the store is missing, check the active account and permissions. Only run `daytrace init --root ~/work --profile work --create-private` if you want to create `<login>/daytrace-store`. A workstream ID selects its most recent session.
 
-The work profile defaults to `summary-only`. Personal defaults to `full`, including distilled conversations. Set `--policy local-only` to exclude a repository. Agent discovery searches the user's agent log directories independently of the Git roots. Sessions that span repositories or cannot be attributed to a registered repository stay local. Use `scan --no-agents` to skip collection. Review your policies before the first sync. Policy changes do not erase data already published.
+The work profile defaults to `summary-only`. Personal defaults to `full`, including distilled conversations. Set `--policy local-only` to exclude a repository. Agent discovery searches the user's agent log directories independently of the Git roots. A session that spans repositories uploads under its starting repository when every repository it touched is a registered personal/full one. Paths outside project checkouts (dotfiles, editor and tmux settings, a home folder kept in Git, hidden tool folders, system and package paths, temp files and temp clones) are ignored for this decision. Sessions that touch an unregistered project checkout or a restricted root stay local. Use `scan --no-agents` to skip collection. Review your policies before the first sync. Policy changes do not erase data already published.
 
 Sync pulls the catalog and three calendar months of events. If access fails, keep the local daytrace data directory and retry `daytrace sync` after restoring access. Pending writes are tracked in SQLite and pending archive copies are held in `outbox/`. Use `--json` for machine-readable output.
 
@@ -147,7 +131,7 @@ If GitHub authentication is unavailable during setup, install the skills and sav
 npx -y @kimjinwoo/daytrace bootstrap --store OWNER/daytrace-store --store-account LOGIN --offline
 ```
 
-This setup-only command skips GitHub requests and collection. npm still needs network access or a cached package. After authentication, use `recent --pull` for context, then follow the capture instructions above. Do not combine `--offline` with `--capture`. Keep credentials in the environment's secret manager.
+This setup-only command skips GitHub requests and collection. npm still needs network access or a cached package. After authentication, use `recent --pull` for context, then follow the capture instructions above. Do not combine `--offline` with `--capture`. Keep credentials in the environment's secret manager. `setup --offline` also works: it registers folders and indexes them locally, and the next capture uploads.
 
 Use `daytrace skill install --publish` to explicitly publish the portable settings and bundled templates. No workspace paths or machine IDs are published by that command. Remote skill contents must match the bundled templates. Modified remote instructions are ignored. A preexisting unmanaged local skill is preserved.
 
@@ -159,29 +143,32 @@ Settings are resolved from setup arguments, machine config, the skill installer�
 daytrace recent --days 7 --pull
 daytrace recall "저번에 결제 재시도 손대던 거 어디였지?" --fast
 daytrace show WORKSTREAM_ID
-daytrace scan --root . --no-agents
+daytrace scan --no-agents
 daytrace checkpoint "Retry only transient payment failures"
-daytrace capture --root .
+daytrace capture
 daytrace brief
 daytrace report --since 7d --format standup --json
 ```
 
 - `recent` accepts `--repo REPO_ID`. Both `recent` and `recall` refresh the catalog and three months of events on a configured cloud machine. Use `--pull` for an explicit refresh or `--fast` for local search. If refresh fails, output includes a warning and cached results.
 - `checkpoint` records a redacted note locally. It uses the closest scanned repository containing the current directory. Use `--repo REPO_ID` and optionally `--branch NAME` to select another target. Run capture before a temporary VM is discarded.
-- `capture` scans configured roots (the working directory when unconfigured), processes summaries and syncs the selected repositories. It can publish existing data for those repositories. A scoped upload keeps the outstanding event and catalog IDs for other repositories in the outbox. `capture --no-agents` also excludes agent events, archives and session-derived fields, while retaining independent checkpoint cards from this upload. Standalone `sync` applies the full store's policies. A failed upload leaves pending writes on the current disk.
+- `capture` scans every registered root (or `--root DIR`; the working directory when nothing is registered), processes summaries and syncs the selected repositories. It can publish existing data for those repositories. A scoped upload keeps the outstanding event and catalog IDs for other repositories in the outbox. `capture --no-agents` also excludes agent events, archives and session-derived fields, while retaining independent checkpoint cards from this upload. Standalone `sync` applies the full store's policies. A failed upload leaves pending writes on the current disk.
 - `brief` lists active work. `report` accepts `standup`, `weekly` and `retro`. Reports use the last activity time of each workstream. Append `--json` for structured output.
 
 ### Local AI
 
-To opt in, run `daytrace init --root . --ai-provider codex` with your desired profile. Other choices are `claude`, `antigravity` and `none`. Install and authenticate the corresponding CLI first. Adapters use `codex exec`, `claude -p` or `agy -p` with stdin. Check compatibility with the installed version. The provider may send data to its service. Only opt in where permitted.
+To opt in, run `daytrace setup --ai-provider codex` (or `init --ai-provider codex`). Other choices are `claude`, `antigravity` and `none`. Install and authenticate the corresponding CLI first. Adapters use `codex exec`, `claude -p` or `agy -p` with stdin. Check compatibility with the installed version. The provider may send data to its service. Only opt in where permitted.
 
 Only workstreams with known full policies are eligible for AI. With an AI provider configured, a local scan queues changed distilled sessions until five minutes of inactivity. Manual capture processes pending sessions immediately. Each run attempts up to eight summaries and twelve model calls. Inputs are capped at 16,000 characters. Recall uses local search by default. To explicitly send a redacted query for AI ranking, use `recall "query" --ai-query` inside a registered full-policy repository. If any of the top twelve matches have a restricted policy, ranking stays local. Provider errors leave local results available. JSON responses report fallback reasons and `doctor` includes the most recent diagnostic without prompt content. Use `--fast` to skip AI. Cloud mode uses the agent's explicit checkpoint and local search. Use `DAYTRACE_ENV=cloud` if the VM is not detected automatically.
 
 ### Automatic collection
 
-For all registered roots, use `daytrace schedule install` in a macOS login session to run a one-shot capture every ten minutes by default. Use `daytrace schedule install --interval 15m` to select a period from 1 to 1440 minutes. Use `daytrace schedule uninstall` to remove it. The job relies on the user's GitHub CLI credentials and executable paths. It does not store authentication tokens in the plist.
+`setup` installs both automatic paths. Use these commands to manage them separately.
 
-Run `daytrace skill install` after upgrading an older installation. The skills request context on startup and a checkpoint plus capture before handoff. Cloud setup must still make the CLI and skills available to each VM. An agent may not run the skill before abrupt termination.
+- **Claude Code hooks**: `daytrace hook install` merges `Stop` and `SessionEnd` entries into `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`) and leaves other hooks untouched. Each hook returns immediately and starts one background capture of all registered roots, at most once a minute; the end of a session runs at once. Invalid JSON in the settings file is reported and never rewritten. Remove the entries marked `# daytrace-hook` to disable them.
+- **macOS launchd**: `daytrace schedule install` runs a one-shot capture of all registered roots every ten minutes and once after login. Use `--interval 15m` to select a period from 1 to 1440 minutes and `daytrace schedule uninstall` to remove it. The job relies on the user's GitHub CLI credentials and executable paths. It does not store authentication tokens in the plist.
+
+Both run a copy of the CLI under `DAYTRACE_HOME/runtime/<version>`, so clearing the npx cache does not break them. Run `setup` again after moving Node.js. The skills still request context on startup and a checkpoint before handoff. An agent without hooks may not capture before abrupt termination.
 
 ## Regression and performance checks
 
@@ -209,13 +196,28 @@ Maintenance keeps summaries, decisions, checkpoints, Git events, document locati
 
 ### Automatic maintenance from an agent
 
-After upgrading all clients, refresh managed skills with `daytrace skill install`. Codex, Claude Code and Antigravity use `daytrace capture --root . --maintenance --json` when completing an authorized task. No scheduler is required. If session export is disallowed, the skill uses `--no-agents` and skips automatic maintenance. A plain `capture` without `--maintenance` also skips it.
+After upgrading all clients, refresh managed skills with `daytrace skill install`. Codex, Claude Code and Antigravity use `daytrace capture --maintenance --json` when completing an authorized task; Claude Code hooks and the macOS schedule also pass `--maintenance`. No scheduler is required. If session export is disallowed, the skill uses `--no-agents` and skips automatic maintenance. A plain `capture` without `--maintenance` also skips it.
 
 After sync succeeds, archive and gc each check up to 25 eligible remote candidates every 24 hours. Compact runs on the first eligible capture of each UTC calendar month. The CLI shares these timestamps across agents and scheduled runs using the same `DAYTRACE_HOME`. A fresh VM with an empty database has its own schedule. Maintenance covers the local database and known eligible sessions across the store, even when capture targets a single root.
 
 Check the JSON `maintenance` array for per-job errors. Successful sync remains successful when a maintenance job fails. The next eligible capture retries failed jobs. Abrupt termination can delay maintenance until the next capture and a stale lock expires after 30 minutes.
 
-For unattended runs on macOS, use `daytrace schedule install --interval 10m --maintenance`. This replaces the schedule and targets all registered roots. For selected roots on 0.1.3+, use the [Mac setup](#mac-setup). To disable scheduled cleanup, repeat the same scheduling command without `--maintenance`. External schedulers can run `daytrace capture --scheduled --maintenance` with registered workspaces.
+For unattended runs on macOS, `setup` installs `daytrace schedule install --interval 10m --maintenance`, which targets all registered roots. To disable scheduled cleanup, repeat the scheduling command without `--maintenance`. External schedulers (cron, systemd timers) can run `daytrace capture --scheduled --maintenance` with registered workspaces.
+
+## Previous versions (0.1.2–0.1.3)
+
+Use the [setup above](#시작하기-014-이상) from 0.1.4 on. Older releases have no `setup`, `cloud-init` or hooks, and their `bootstrap --schedule` keeps only the roots given in the last run. Check the published version with `npm view @kimjinwoo/daytrace version`.
+
+```sh
+# 0.1.3: register, capture and schedule selected roots (macOS)
+npx -y @kimjinwoo/daytrace@0.1.3 bootstrap --store OWNER/daytrace-store --store-account LOGIN \
+  --root . --capture --maintenance --schedule 10m --json
+# 0.1.2: setup and first capture are separate
+npx -y @kimjinwoo/daytrace@0.1.2 bootstrap --store OWNER/daytrace-store --store-account LOGIN --root . --json &&
+npx -y @kimjinwoo/daytrace@0.1.2 capture --root . --maintenance --json
+```
+
+`bootstrap` and `schedule install` still work in 0.1.4. Without `--root`, their scheduled capture now reads all registered roots when it runs.
 
 ## Publish from a version tag
 

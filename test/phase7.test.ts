@@ -122,7 +122,7 @@ else if(route.startsWith(repo+'/contents/')){
     } else assert.equal(setup.sync, undefined);
     assert.equal(setup.installed.length, 3);
     for (const file of setup.installed)
-      assert.match(fs.readFileSync(file, 'utf8'), /capture --root [.] --maintenance --json/);
+      assert.match(fs.readFileSync(file, 'utf8'), /capture --maintenance --json/);
     assert.equal(run('doctor').login, 'personal');
     if (name === 'vm') {
       const denied = spawnSync(cli, ['doctor', '--json'], {

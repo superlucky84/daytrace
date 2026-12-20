@@ -396,8 +396,10 @@ it('keeps the scheduled CLI runnable when the npx cache disappears', (t) => {
     );
     const xml = fs.readFileSync(result.file, 'utf8');
     assert.ok(!xml.includes('_npx'));
-    const script = path.join(home, 'launchd/bin/daytrace.js');
+    const version = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
+    const script = path.join(home, 'runtime', version, 'bin/daytrace.js');
     assert.ok(xml.includes(script));
+    assert.ok(xml.includes('<key>RunAtLoad</key>'), 'runs again after login or reboot');
     fs.rmSync(path.join(dir, '_npx'), { recursive: true });
     assert.equal(
       execFileSync(process.execPath, [script, '--version'], { encoding: 'utf8' }).trim(),

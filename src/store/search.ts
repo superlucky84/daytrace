@@ -96,6 +96,7 @@ interface CandidateRow {
   repos_text: string;
   branches_text: string;
   docs_text: string;
+  context_text: string;
   last_activity_at: number;
   bm25_score: number;
 }
@@ -135,6 +136,7 @@ export function searchWorkstreams(
         w.repos_text,
         w.branches_text,
         w.docs_text,
+        w.context_text,
         w.last_activity_at,
         bm25(workstreams_fts) AS bm25_score
       FROM workstreams_fts
@@ -154,7 +156,7 @@ export function searchWorkstreams(
     const likeConds = shortTokens
       .map(
         () =>
-          `(title || ' ' || summary || ' ' || tags_text || ' ' || repos_text || ' ' || branches_text || ' ' || docs_text) LIKE ? ESCAPE '\\'`,
+          `(title || ' ' || summary || ' ' || tags_text || ' ' || repos_text || ' ' || branches_text || ' ' || docs_text || ' ' || context_text) LIKE ? ESCAPE '\\'`,
       )
       .join(' OR ');
     const params = shortTokens.map((t) => `%${escapeLike(t)}%`);
@@ -169,6 +171,7 @@ export function searchWorkstreams(
         repos_text,
         branches_text,
         docs_text,
+        context_text,
         last_activity_at,
         -0.5 AS bm25_score
       FROM workstreams
@@ -194,6 +197,7 @@ export function searchWorkstreams(
       row.repos_text,
       row.branches_text,
       row.docs_text,
+      row.context_text,
     ]
       .join(' ')
       .toLowerCase();

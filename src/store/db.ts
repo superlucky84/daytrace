@@ -59,7 +59,8 @@ const SCHEMA_SQL = `
     branches_text TEXT NOT NULL,
     docs_text TEXT NOT NULL,
     last_activity_at INTEGER NOT NULL,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    context_text TEXT NOT NULL DEFAULT ''
   );
   CREATE INDEX IF NOT EXISTS idx_workstreams_activity ON workstreams(last_activity_at DESC);
 
@@ -77,6 +78,7 @@ const SCHEMA_SQL = `
     repos_text,
     branches_text,
     docs_text,
+    context_text,
     tokenize='trigram'
   );
 
@@ -114,17 +116,29 @@ const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_outbox_created ON outbox(created_at ASC);
 `;
 
+export const FTS_COLUMNS =
+  'workstream_id,title,summary,tags_text,repos_text,branches_text,docs_text,context_text';
+
 function workstreamIndexFields(ws: Workstream): {
   tagsText: string;
   reposText: string;
   branchesText: string;
   docsText: string;
+  contextText: string;
 } {
   return {
     tagsText: [...ws.tags, ...(ws.decisions ?? []), ...ws.open_items].join(' '),
     reposText: ws.repos.join(' '),
     branchesText: ws.branches.map((b) => b.name).join(' '),
     docsText: ws.docs.map((d) => d.rel_path).join(' '),
+    contextText: [
+      ws.state_note ?? '',
+      ...(ws.commits ?? []).map((c) => c.subject),
+      ...(ws.files ?? []).map((f) => f.path),
+      ...(ws.prompts ?? []).map((p) => p.text),
+    ]
+      .filter(Boolean)
+      .join(' '),
   };
 }
 
@@ -151,6 +165,34 @@ export class DaytraceStore {
         INSERT OR IGNORE INTO meta VALUES('links_v1','1');`);
     }
     this.db.prepare(`INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1')`).run();
+    this.migrateContextIndex();
+  }
+
+  /** Phase 9: index commit subjects, file paths and prompts. Older databases rebuild once. */
+  private migrateContextIndex() {
+    if (this.db.prepare("SELECT 1 FROM meta WHERE key='fts_schema' AND value='2'").get()) return;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const columns = this.db.prepare('PRAGMA table_info(workstreams)').all().map((c) => String(c.name));
+      if (!columns.includes('context_text'))
+        this.db.exec("ALTER TABLE workstreams ADD COLUMN context_text TEXT NOT NULL DEFAULT ''");
+      const update = this.db.prepare('UPDATE workstreams SET context_text=? WHERE workstream_id=?');
+      for (const row of this.db.prepare('SELECT workstream_id,payload_json FROM workstreams').all())
+        update.run(
+          workstreamIndexFields(JSON.parse(String(row.payload_json)) as Workstream).contextText,
+          String(row.workstream_id),
+        );
+      this.db.exec(`DROP TABLE IF EXISTS workstreams_fts;
+        CREATE VIRTUAL TABLE workstreams_fts USING fts5(
+          workstream_id UNINDEXED, title, summary, tags_text, repos_text, branches_text, docs_text,
+          context_text, tokenize='trigram');
+        INSERT INTO workstreams_fts(${FTS_COLUMNS}) SELECT ${FTS_COLUMNS} FROM workstreams;
+        INSERT OR REPLACE INTO meta VALUES ('fts_schema','2');
+        COMMIT`);
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   close(): void {
@@ -260,7 +302,8 @@ export class DaytraceStore {
     this.db.exec('SAVEPOINT write_item');
     try {
       const existing = this.getWorkstream(incoming.workstream_id);
-      const merged = existing ? mergeWorkstream(existing, incoming) : incoming;
+      // Normalize the first write too, so a later no-op merge stores identical JSON.
+      const merged = mergeWorkstream(existing ?? incoming, incoming);
       const mergedJson = JSON.stringify(merged);
       if (existing && JSON.stringify(existing) === mergedJson) {
         this.db.exec('RELEASE write_item');
@@ -277,8 +320,8 @@ export class DaytraceStore {
           INSERT INTO workstreams (
             workstream_id, title, status, summary,
             tags_text, repos_text, branches_text, docs_text,
-            last_activity_at, payload_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            last_activity_at, payload_json, context_text
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(workstream_id) DO UPDATE SET
             title = excluded.title,
             status = excluded.status,
@@ -288,7 +331,8 @@ export class DaytraceStore {
             branches_text = excluded.branches_text,
             docs_text = excluded.docs_text,
             last_activity_at = excluded.last_activity_at,
-            payload_json = excluded.payload_json
+            payload_json = excluded.payload_json,
+            context_text = excluded.context_text
         `,
         )
         .run(
@@ -302,6 +346,7 @@ export class DaytraceStore {
           idx.docsText,
           merged.last_activity_at,
           mergedJson,
+          idx.contextText,
         );
 
       this.db.prepare('DELETE FROM workstreams_fts WHERE workstream_id = ?').run(merged.workstream_id);
@@ -309,9 +354,7 @@ export class DaytraceStore {
       this.db
         .prepare(
           `
-          INSERT INTO workstreams_fts (
-            workstream_id, title, summary, tags_text, repos_text, branches_text, docs_text
-          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO workstreams_fts (${FTS_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         `,
         )
         .run(
@@ -322,6 +365,7 @@ export class DaytraceStore {
           idx.reposText,
           idx.branchesText,
           idx.docsText,
+          idx.contextText,
         );
 
       this.db.exec('RELEASE write_item');

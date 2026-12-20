@@ -89,7 +89,7 @@ it('bootstraps three version-pinned skills from a clean npx cache without a glob
   for (const file of result.installed) {
     const body = fs.readFileSync(file, 'utf8');
     assert.ok(
-      body.includes('npx -y @kimjinwoo/daytrace@' + version + ' capture --root . --maintenance --json'),
+      body.includes('npx -y @kimjinwoo/daytrace@' + version + ' capture --maintenance --json'),
     );
   }
   assert.ok(JSON.parse(await run('@kimjinwoo/daytrace@' + version, 'recent', '--fast', '--json')).ok);

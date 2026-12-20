@@ -216,6 +216,7 @@ it('capture --no-agents does not upload existing session records', (t) => {
 });
 
 import { scanAgentLogs } from '../src/index.js';
+import { neutralPath } from '../src/collectors/agents/index.js';
 for (const incremental of [true, false])
   it('blocks a mixed Claude conversation, incremental=' + incremental, async (t) => {
     const { store, cache } = fixture(t);
@@ -452,21 +453,23 @@ function linkedFixture(t: TestContext) {
   const selected = scanWorkspaces({ ...base, workspaces: roots.slice(0, 1) });
   const allowedRepos = new Set(selected.map((r) => r.repo_id));
   const related = relatedCapture(store, 'cloud', 'cloud', selected, roots);
-  const scan = () =>
+  const scan = (extra: Partial<Parameters<typeof scanAgentLogs>[0]> = {}) =>
     scanAgentLogs({
       ...base,
       allowedRepos,
+      roots,
       linkRepositories: related.link,
       transcriptCacheDir: cache,
       claudeRoot: cache,
       codexHome: cache,
       antigravityRoots: [cache],
       wmuxDbPath: cache + '/none',
+      ...extra,
     });
   return { ...fixtureData, roots, selected, allowedRepos, related, scan };
 }
 
-it('links Git evidence for three providers without widening session or checkpoint uploads', async (t) => {
+it('links Git evidence for three providers and uploads sessions across approved repositories only', async (t) => {
   const { cache, store, add, roots, selected, allowedRepos, related, scan } = linkedFixture(t);
   const a = roots[0]!.path,
     b = roots[1]!.path,
@@ -507,7 +510,14 @@ it('links Git evidence for three providers without widening session or checkpoin
   await scan();
   assert.equal(selected.length, 2);
   assert.equal(related.scope.links.size, 3);
-  assert.ok(store.blockedSession('codex', 'cross'));
+  // Phase 9: a session across registered personal/full repositories uploads under its start.
+  for (const [provider, session] of [
+    ['claude', 'mixed'],
+    ['codex', 'cross'],
+    ['antigravity', 'peer'],
+  ] as const)
+    assert.equal(store.blockedSession(provider, session), false, session);
+  assert.ok(store.blockedSession('claude', 'elsewhere'));
   const id = selected[1]!.repo_id;
   add(id, 'full');
   store.upsertEvents([
@@ -524,7 +534,10 @@ it('links Git evidence for three providers without widening session or checkpoin
   const { remote, files } = fake();
   sync(store, 'cloud', cache, repo, remote, now, roots, allowedRepos, false, related.scope);
   const exported = [...files].join('');
-  assert.doesNotMatch(exported, /secret-text|private-note|other|transcripts\/|agent_session|sensitive-/);
+  // Checkpoints and sessions of the peer repository itself still stay out of the start's capture.
+  assert.doesNotMatch(exported, /private-note|demo\/other|sensitive-|elsewhere/);
+  assert.ok([...files.keys()].some((name) => name.startsWith('transcripts/')));
+  assert.match(exported, /agent_session/);
   const catalog = files.get('workstreams.json')!.toString();
   for (const key of related.scope.links) {
     assert.ok(catalog.includes(key));
@@ -563,4 +576,83 @@ it('limits explicit and automatic links to registered personal repositories', (t
   const { remote, files } = fake();
   sync(store, 'cloud', cache, repo, remote, now, roots, allowedRepos, true, related.scope);
   assert.match(files.get('workstreams.json')!.toString(), /ws-related-/);
+});
+
+it('ignores scratch, config and temp-clone paths but still blocks unregistered project checkouts', async (t) => {
+  const { cache, store, roots, selected, scan } = linkedFixture(t);
+  const a = roots[0]!.path;
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-scratch-'));
+  const foreign = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-foreign-'));
+  execFileSync('git', ['init', '-q'], { cwd: foreign });
+  t.after(() => {
+    fs.rmSync(scratch, { recursive: true, force: true });
+    fs.rmSync(foreign, { recursive: true, force: true });
+  });
+  const session = (id: string, files: string[], cwd = a) => {
+    const dest = path.join(cache, 'projects', id + '.jsonl');
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    for (const row of [
+      { sessionId: id, cwd, type: 'user', message: { content: 'plan' } },
+      ...files.map((file) => ({
+        sessionId: id,
+        cwd,
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', name: 'Write', input: { file_path: file } }] },
+      })),
+    ])
+      fs.appendFileSync(dest, JSON.stringify({ timestamp: now.toISOString(), ...row }) + '\n');
+  };
+  const home = os.homedir();
+  session('scratch', [path.join(scratch, 'notes.md')]);
+  // tmux and vim settings, system files and a reference clone in the temp folder.
+  session('config', [
+    path.join(home, '.tmux.conf'),
+    path.join(home, '.config', 'nvim', 'init.lua'),
+    '/etc/hosts',
+    path.join(foreign, 'src', 'index.ts'),
+  ]);
+  // Started in the home folder, then moved into the registered repository.
+  session('wander', [], home);
+  await scan();
+  for (const id of ['scratch', 'config', 'wander']) assert.equal(store.blockedSession('claude', id), false, id);
+  session('wander', [path.join(a, 'docs', 'DESIGN.md')], a);
+  // The same checkout outside any temp folder is an unregistered project.
+  session('foreign', [path.join(foreign, 'deleted', 'file.ts')]);
+  await scan({ tempRoots: [] });
+  assert.equal(store.blockedSession('claude', 'wander'), false);
+  assert.equal(store.blockedSession('claude', 'foreign'), true);
+  const uploaded = store.getEvents({ machine_id: 'cloud' }).filter((e) => e.kind === 'agent_session');
+  for (const id of ['config', 'wander'])
+    assert.ok(
+      uploaded.some((e) => e.refs.session_id === id && e.repo_id === selected[0]!.repo_id),
+      id + ' belongs to the starting repository',
+    );
+});
+
+it('treats only project checkouts as repositories when judging a session', (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dt-neutral-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'home');
+  const git = (cwd: string) => {
+    fs.mkdirSync(cwd, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd });
+    return cwd;
+  };
+  const nvim = git(path.join(home, '.config', 'nvim'));
+  const other = git(path.join(home, 'src', 'other'));
+  const work = path.join(home, 'company');
+  fs.mkdirSync(work);
+  const roots = [{ path: work, profile: 'work' as const }];
+  const judge = (file: string, temps: string[] = []) => neutralPath(file, [], roots, new Map(), home, temps);
+  assert.equal(judge(path.join(home, '.tmux.conf')), true);
+  assert.equal(judge(path.join(nvim, 'lua', 'plugins.lua')), true);
+  assert.equal(judge('/etc/hosts'), true);
+  assert.equal(judge(path.join(other, 'main.ts')), false, 'an unregistered project checkout');
+  assert.equal(judge(path.join(other, 'main.ts'), [home]), true, 'a clone inside the temp folder');
+  assert.equal(judge(path.join(work, 'notes.md')), false, 'inside a restricted root');
+  assert.equal(judge('relative/path.ts'), false);
+  // A home folder kept in Git (dotfiles) is not a project either.
+  git(home);
+  assert.equal(judge(path.join(home, '.vimrc')), true);
+  assert.equal(judge(path.join(other, 'main.ts')), false);
 });

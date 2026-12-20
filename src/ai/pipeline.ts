@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { DaytraceStore } from '../store/db.js';
-import type { Workstream, SessionRef } from '../core/types.js';
+import { SUMMARY_RANK, type Workstream, type SessionRef } from '../core/types.js';
 import { readDistilledTranscriptGz } from '../collectors/agents/distiller.js';
 import { ask, card, strings, TOP_K, type Model } from './provider.js';
 
@@ -131,6 +131,8 @@ export function summarize(
         store.upsertWorkstream({
           ...w,
           summary: out.summary.slice(0, 800),
+          summary_rank: SUMMARY_RANK.curated,
+          summary_at: Math.max(w.summary_at ?? 0, updated),
           decisions: strings(out.decisions),
           tags: strings(out.tags),
           open_items: strings(out.open_items),
