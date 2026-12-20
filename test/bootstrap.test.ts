@@ -61,7 +61,7 @@ esac
       'checkpoint',
       'capture',
     ])
-      assert.ok(body.includes('npx -y daytrace@' + readPackageVersion() + ' ' + command));
+      assert.ok(body.includes('npx -y @kimjinwoo/daytrace@' + readPackageVersion() + ' ' + command));
     assert.match(body, /capture --root \. --maintenance --json/);
     assert.match(body, /capture --root \. --no-agents --json/);
     assert.doesNotMatch(body, /scoped|untrusted/);

@@ -23,19 +23,20 @@ it('bootstraps three version-pinned skills from a clean npx cache without a glob
       encoding: 'utf8',
     }),
   );
+  assert.equal(pkg.name, '@kimjinwoo/daytrace');
   const { version, integrity, filename } = pkg;
   const data = fs.readFileSync(path.join(home, filename));
   let downloads = 0;
   const server = createServer((req, res) => {
-    if (req.url === '/daytrace') {
+    if (decodeURIComponent(req.url ?? '') === '/@kimjinwoo/daytrace') {
       res.setHeader('content-type', 'application/json');
       res.end(
         JSON.stringify({
-          name: 'daytrace',
+          name: '@kimjinwoo/daytrace',
           'dist-tags': { latest: version },
           versions: {
             [version]: {
-              name: 'daytrace',
+              name: '@kimjinwoo/daytrace',
               version,
               bin: { daytrace: 'bin/daytrace.js' },
               dist: { integrity, tarball: registry + filename },
@@ -64,12 +65,12 @@ it('bootstraps three version-pinned skills from a clean npx cache without a glob
         timeout: 30000,
       })
     ).stdout.trim();
-  assert.equal(await run('daytrace', '--version'), version);
+  assert.equal(await run('@kimjinwoo/daytrace', '--version'), version);
   assert.ok(downloads > 0);
-  assert.match(await run('daytrace', '--help'), /bootstrap/);
+  assert.match(await run('@kimjinwoo/daytrace', '--help'), /bootstrap/);
   const result = JSON.parse(
     await run(
-      'daytrace',
+      '@kimjinwoo/daytrace',
       'bootstrap',
       '--offline',
       '--store',
@@ -82,7 +83,7 @@ it('bootstraps three version-pinned skills from a clean npx cache without a glob
   assert.equal(result.installed.length, 3);
   for (const file of result.installed) {
     const body = fs.readFileSync(file, 'utf8');
-    assert.ok(body.includes('npx -y daytrace@' + version + ' capture --root . --maintenance --json'));
+    assert.ok(body.includes('npx -y @kimjinwoo/daytrace@' + version + ' capture --root . --maintenance --json'));
   }
-  assert.ok(JSON.parse(await run('daytrace@' + version, 'recent', '--fast', '--json')).ok);
+  assert.ok(JSON.parse(await run('@kimjinwoo/daytrace@' + version, 'recent', '--fast', '--json')).ok);
 });

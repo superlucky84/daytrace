@@ -12,6 +12,6 @@ prefix="${DAYTRACE_PREFIX:-$HOME/.local}"
   temp="$(mktemp -d)"
   trap 'rm -rf "$temp"' EXIT
   npm pack --ignore-scripts --pack-destination "$temp" >/dev/null
-  npm install --global --ignore-scripts --prefix "$prefix" "$temp"/daytrace-*.tgz
+  npm install --global --ignore-scripts --prefix "$prefix" "$temp"/kimjinwoo-daytrace-*.tgz
 )
 exec "$prefix/bin/daytrace" bootstrap "$@"

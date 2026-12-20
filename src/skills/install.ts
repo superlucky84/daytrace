@@ -43,7 +43,7 @@ function write(file: string, body: string) {
 export function installSkills(repo: string, account?: string, remote?: Remote, publish = false) {
   const settings =
     JSON.stringify({ schema_version: 1, store_repo: repo, store_account: account }, null, 2) + '\n';
-  const cli = 'npx -y daytrace@' + readPackageVersion();
+  const cli = 'npx -y @kimjinwoo/daytrace@' + readPackageVersion();
   const body = [
     '---',
     'name: daytrace',

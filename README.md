@@ -6,16 +6,16 @@ Personal cross-repo working memory for developers and AI coding agents — track
 Use Node.js 24 LTS, npm and an authenticated GitHub CLI. Node.js 22.13+ enables SQLite by default. Older Node 22 builds that gate SQLite require the experimental SQLite flag. Use a private store you control. Replace OWNER and LOGIN with the repository owner and the GitHub account authorized to access it.
 
 ```sh
-npx daytrace --version
-npx -y daytrace bootstrap --store OWNER/daytrace-store --store-account LOGIN
-npx -y daytrace doctor --json
+npx @kimjinwoo/daytrace --version
+npx -y @kimjinwoo/daytrace bootstrap --store OWNER/daytrace-store --store-account LOGIN
+npx -y @kimjinwoo/daytrace doctor --json
 ```
 
-Bootstrap installs the Codex, Claude Code and Antigravity skills for the current user. Their commands use the exact npm version that installed them. Re-run bootstrap with `npx -y daytrace@latest bootstrap --store OWNER/daytrace-store --store-account LOGIN` to upgrade. Update all clients before enabling automatic maintenance.
+Bootstrap installs the Codex, Claude Code and Antigravity skills for the current user. Their commands use the exact npm version that installed them. Re-run bootstrap with `npx -y @kimjinwoo/daytrace@latest bootstrap --store OWNER/daytrace-store --store-account LOGIN` to upgrade. Update all clients before enabling automatic maintenance.
 
 ## Sync with a private GitHub store
 
-For the remaining examples, replace the leading `daytrace` with `npx -y daytrace` when using npm. From a source checkout, build with `npm ci && npm run build` and run `node bin/daytrace.js`.
+For the remaining examples, replace the leading `daytrace` with `npx -y @kimjinwoo/daytrace` when using npm. From a source checkout, build with `npm ci && npm run build` and run `node bin/daytrace.js`.
 
 ```sh
 daytrace init --root ~/work --profile work
@@ -46,7 +46,7 @@ With a fixed store, omitting `--store-account` lets an authorized active account
 For ephemeral VMs, configure the following command once in the environment startup script. Run it as the agent user before skills are discovered.
 
 ```sh
-npx -y daytrace@0.1.1 bootstrap --store OWNER/daytrace-store --store-account LOGIN --offline
+npx -y @kimjinwoo/daytrace@0.1.1 bootstrap --store OWNER/daytrace-store --store-account LOGIN --offline
 ```
 
 The offline flag skips GitHub setup requests. npm still requires the package in its cache or network access. Bootstrap does not upload logs, register a workspace or create a repository. After authentication the skill uses `recent --pull` to load context. Keep credentials in the environment's secret manager.

@@ -54,7 +54,7 @@ export function formatHelp(version: string): string {
     `daytrace v${version} — Personal cross-repo working memory for developers & AI coding agents`,
     '',
     'Usage:',
-    '  npx -y daytrace bootstrap --store OWNER/daytrace-store --store-account LOGIN',
+    '  npx -y @kimjinwoo/daytrace bootstrap --store OWNER/daytrace-store --store-account LOGIN',
     '  daytrace <command> [options]',
     '  daytrace --version | -v',
     '  daytrace --help | -h',

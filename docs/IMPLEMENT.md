@@ -293,3 +293,12 @@ Files:
 - `src/core/version.ts`, `test/npx.test.ts` (new)
 - `src/cli.ts`, `src/skills/install.ts`, `test/bootstrap.test.ts`, `package.json`, `package-lock.json` (modified)
 - `README.md`, `docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/IMPLEMENT.md`, `docs/MANUAL_TEST_CHECKLIST.md` (modified)
+
+### npm 개인 스코프 적용
+
+- 패키지 이름을 `@kimjinwoo/daytrace`로 변경하고 CLI 이름과 GitHub 계정 설정을 유지한다. 소스 설치 및 세 스킬은 동일한 스코프를 사용한다.
+- 스코프 변경 후 테스트 63개, 임시 홈 소스 설치 및 npm 공개 게시 시뮬레이션 통과. 실제 게시 여부는 별도 확인한다.
+
+Files:
+- `package.json`, `package-lock.json`, `scripts/bootstrap.sh`, `src/cli.ts`, `src/core/version.ts`, `src/skills/install.ts` (modified)
+- `test/bootstrap.test.ts`, `test/npx.test.ts`, `README.md`, `docs/IMPLEMENT.md`, `docs/DESIGN.md`, `docs/REQUIREMENTS.md`, `docs/MANUAL_TEST_CHECKLIST.md` (modified)

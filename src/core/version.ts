@@ -12,7 +12,7 @@ export function readPackageVersion(): string {
           name?: string;
           version?: string;
         };
-        if (pkg.name === 'daytrace' && pkg.version) return pkg.version;
+        if (pkg.name === '@kimjinwoo/daytrace' && pkg.version) return pkg.version;
       } catch {
         // Continue walking up
       }

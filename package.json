@@ -1,8 +1,11 @@
 {
-  "name": "daytrace",
+  "name": "@kimjinwoo/daytrace",
   "version": "0.1.1",
   "description": "Personal cross-repo working memory for developers and AI coding agents — track git activity, deleted branches, docs, and Claude/Codex/Antigravity sessions across machines.",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.5.0"

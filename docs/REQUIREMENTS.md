@@ -95,7 +95,7 @@
 - 원격 병합과 로컬 SQLite 재구축은 멱등(idempotent)하게 동작하여 다중 머신 동시 사용 시 충돌이 발생하지 않는다.
 
 ### RQ-16. 크로스 플랫폼 제로-네이티브 One-shot CLI 배포 (확정 — `DC-08`)
-- Node.js 22.5+ (`engines.node >= 22.5.0`) TypeScript(ES Modules, `src/*.ts` -> `tsc` -> `dist/*.js` 빌드 배포, 내장 `node:sqlite`, 네이티브 C++ 애드온 0개) 기반의 One-shot CLI로 구현하여, `npx daytrace` 한 줄로 macOS·Linux·임시 클라우드 VM에서 네이티브 컴파일 없이 즉시 실행한다.
+- Node.js 22.5+ (`engines.node >= 22.5.0`) TypeScript(ES Modules, `src/*.ts` -> `tsc` -> `dist/*.js` 빌드 배포, 내장 `node:sqlite`, 네이티브 C++ 애드온 0개) 기반의 One-shot CLI로 구현하여, `npx @kimjinwoo/daytrace` 한 줄로 macOS·Linux·임시 클라우드 VM에서 네이티브 컴파일 없이 즉시 실행한다.
 
 ## 4. 제약 사항 및 가정
 

@@ -193,8 +193,8 @@ test/                     # 단위·경계·성능·멀티머신 통합 테스�
 
 ### 확정된 결정 (v0.1 미결 없음)
 
-- [x] **DC-01 — 프로젝트 및 패키지 이름**: `daytrace` (원격 데이터 저장소 기본명 `<user>/daytrace-store`).
-  - *근거*: GitHub·npm 모두 미선점이라 `npx daytrace` 배포 가능하며 기존 도구군(`docatlas`, `wmux`, `ctxbin`)과 결이 맞는다.
+- [x] **DC-01 — 프로젝트 및 CLI 이름**: `daytrace`, npm 패키지 `@kimjinwoo/daytrace` (원격 데이터 저장소 기본명 `<user>/daytrace-store`).
+  - *근거*: npm은 기존 `dd-trace`와 이름이 유사하다는 이유로 `daytrace` 게시를 거부했다. 개인 스코프를 사용하고 CLI와 저장소 이름은 유지한다.
   - *검증 연결*: Phase 1 패키지 메타데이터, Phase 7 `npm pack --dry-run` 및 M-01.
 - [x] **DC-02 — 1차 지원 에이전트 수집 방식**: Claude Code · Codex CLI · Antigravity 3대장의 네이티브 로컬 로그 직접 파싱 (`wmux` 비의존, 선택 보강).
   - *근거*: 사용자가 3대장만 사용하며, 모든 세션을 `wmux` 관제탑에 초대해야 하는 부담을 제거해야 한다.
@@ -215,7 +215,7 @@ test/                     # 단위·경계·성능·멀티머신 통합 테스�
   - *근거*: `launchd`가 없는 임시 Linux 클라우드 VM에서도 동일한 코드 경로로 동작해야 한다.
   - *검증 연결*: Phase 5 `launchd` / 클라우드 원샷 실행 검증 및 M-06, M-09.
 - [x] **DC-08 — 구현 런타임 및 빌드 계약 (2026-12-18 확정)**: Node.js 22.5+ (`engines.node >= 22.5.0`) TypeScript(ES Modules, `src/*.ts` -> `tsc` -> `dist/*.js` 빌드 배포, 내장 `node:sqlite`, 네이티브 C++ 애드온 0개).
-  - *근거*: `npx daytrace`로 macOS·Linux·임시 클라우드 VM에서 빌드 없이 즉시 실행 가능하며 Node 22 LTS 전반과 호환되고 `docatlas`·`ctxbin`·`lithent` 생태계와 통일된다.
+  - *근거*: `npx @kimjinwoo/daytrace`로 macOS·Linux·임시 클라우드 VM에서 빌드 없이 즉시 실행 가능하며 Node 22 LTS 전반과 호환되고 `docatlas`·`ctxbin`·`lithent` 생태계와 통일된다.
   - *검증 연결*: Phase 0 `node:sqlite` 실증, Phase 1 `tsc`/CLI, Phase 7 `npm pack` 설치 검증 및 M-01.
 - [x] **DC-09 — AI 요약·클러스터링·Recall 실행 백엔드 (2026-12-18 확정)**: 로컬은 설정된 3대장 CLI(Claude/Codex/Antigravity) headless 호출, 클라우드 VM은 현재 대화 에이전트 스킬 체크포인트 주입 + `--fast`(비-AI) 폴백.
   - *근거*: 별도 LLM API 키 발급·관리 없이 기존 3대장 로그인을 그대로 활용하고, 클라우드 내 CLI 중첩 호출 부담을 피한다.
@@ -248,4 +248,4 @@ Codex, Claude Code, Antigravity의 공통 스킬은 허용된 종료 작업에�
 
 ## v0.1.1 npm 배포
 
-DC-08에 따라 빌드된 dist와 bin을 npm에 배포한다. bootstrap과 skill install은 실행 패키지 버전을 읽어 각 명령을 npx -y daytrace@VERSION 형식으로 생성한다. 새 VM은 환경 초기화 시 bootstrap을 호출한다.
+DC-08에 따라 빌드된 dist와 bin을 npm에 배포한다. bootstrap과 skill install은 실행 패키지 버전을 읽어 각 명령을 npx -y @kimjinwoo/daytrace@VERSION 형식으로 생성한다. 새 VM은 환경 초기화 시 bootstrap을 호출한다.
