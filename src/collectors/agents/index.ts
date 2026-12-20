@@ -2,6 +2,7 @@ import { cluster, queueSummary } from '../../ai/pipeline.js';
 import type { Model } from '../../ai/provider.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { withEventId } from '../../core/event-id.js';
 import { redactText } from '../../core/redaction.js';
@@ -48,7 +49,12 @@ export interface ScanAgentLogsOptions {
   model?: Model;
   queueSummaries?: boolean;
   allowedRepos?: Set<string>;
-  linkRepositories?: (sources: ReadonlySet<string>, session: string, time: number) => {anchor: string} | undefined;
+  linkRepositories?: (
+    sources: ReadonlySet<string>,
+    session: string,
+    time: number,
+    prefer?: string,
+  ) => { anchor: string } | undefined;
   nowMs?: number;
 }
 
@@ -135,6 +141,30 @@ function resolveSessionRepoId(
   }
 
   return 'unmapped:local';
+}
+
+// Scratch files under the OS temp folder say nothing about which repository a
+// session belongs to, unless a registered checkout itself lives there.
+const TEMP_ROOTS = [
+  ...new Set(
+    [os.tmpdir(), '/tmp'].flatMap((dir) => {
+      try {
+        return [path.resolve(dir), fs.realpathSync(dir)];
+      } catch {
+        return [path.resolve(dir)];
+      }
+    }),
+  ),
+];
+
+function neutralPath(source: string, machinePaths: readonly MachinePathRecord[]) {
+  if (!path.isAbsolute(source) || matchPathToMachineRepo(source, machinePaths)) return false;
+  const root = TEMP_ROOTS.find((dir) => source === dir || source.startsWith(dir + path.sep));
+  if (!root) return false;
+  // A checkout inside the temp folder (even one not scanned yet) is still a repository.
+  for (let dir = path.resolve(source); dir !== root && dir !== path.dirname(dir); dir = path.dirname(dir))
+    if (fs.existsSync(path.join(dir, '.git'))) return false;
+  return true;
 }
 
 function workstreamIdForSession(repoId: string, sessionId: string, existingWsId?: string): string {
@@ -235,17 +265,26 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     const sid = JSON.stringify([delta.provider, delta.session_id]);
     // Keep file-only crossings visible to subsequent incremental captures.
     parsed.nextCursor.meta_json.contexts = [...sources];
-    const link = options.linkRepositories?.(sources, sid, Date.parse(delta.updated_at) || nowMs);
-    const repoId = link?.anchor ?? resolveSessionRepoId(delta.cwd, delta.touched_files, machinePaths);
+    const relevant = new Set([...sources].filter((source) => !neutralPath(source, machinePaths)));
+    const natural = resolveSessionRepoId(delta.cwd, delta.touched_files, machinePaths);
     const oldRepo = store.db.prepare('SELECT value FROM meta WHERE key=?').get('origin:' + sid)?.value;
+    const link = options.linkRepositories?.(
+      relevant,
+      sid,
+      Date.parse(delta.updated_at) || nowMs,
+      typeof oldRepo === 'string' ? oldRepo : natural,
+    );
+    const repoId = link?.anchor ?? natural;
+    // Phase 9: a session across registered personal/full repositories only is shareable
+    // under its starting repository. Anything else stays local, as before.
     const ambiguous =
-      !!link ||
-      !sources.size ||
-      (oldRepo !== undefined && oldRepo !== repoId) ||
-      [...sources].some(
-        (source) =>
-          !path.isAbsolute(source) || matchPathToMachineRepo(source, machinePaths)?.repoId !== repoId,
-      );
+      !link &&
+      (!relevant.size ||
+        (oldRepo !== undefined && oldRepo !== repoId) ||
+        [...relevant].some(
+          (source) =>
+            !path.isAbsolute(source) || matchPathToMachineRepo(source, machinePaths)?.repoId !== repoId,
+        ));
     if (ambiguous)
       store.db.prepare("INSERT OR REPLACE INTO meta VALUES (?, 'local-only')").run('blocked:' + sid);
     if (options.allowedRepos && !options.allowedRepos.has(repoId)) continue;

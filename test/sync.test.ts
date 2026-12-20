@@ -466,7 +466,7 @@ function linkedFixture(t: TestContext) {
   return { ...fixtureData, roots, selected, allowedRepos, related, scan };
 }
 
-it('links Git evidence for three providers without widening session or checkpoint uploads', async (t) => {
+it('links Git evidence for three providers and uploads sessions across approved repositories only', async (t) => {
   const { cache, store, add, roots, selected, allowedRepos, related, scan } = linkedFixture(t);
   const a = roots[0]!.path,
     b = roots[1]!.path,
@@ -507,7 +507,14 @@ it('links Git evidence for three providers without widening session or checkpoin
   await scan();
   assert.equal(selected.length, 2);
   assert.equal(related.scope.links.size, 3);
-  assert.ok(store.blockedSession('codex', 'cross'));
+  // Phase 9: a session across registered personal/full repositories uploads under its start.
+  for (const [provider, session] of [
+    ['claude', 'mixed'],
+    ['codex', 'cross'],
+    ['antigravity', 'peer'],
+  ] as const)
+    assert.equal(store.blockedSession(provider, session), false, session);
+  assert.ok(store.blockedSession('claude', 'elsewhere'));
   const id = selected[1]!.repo_id;
   add(id, 'full');
   store.upsertEvents([
@@ -524,7 +531,10 @@ it('links Git evidence for three providers without widening session or checkpoin
   const { remote, files } = fake();
   sync(store, 'cloud', cache, repo, remote, now, roots, allowedRepos, false, related.scope);
   const exported = [...files].join('');
-  assert.doesNotMatch(exported, /secret-text|private-note|other|transcripts\/|agent_session|sensitive-/);
+  // Checkpoints and sessions of the peer repository itself still stay out of the start's capture.
+  assert.doesNotMatch(exported, /private-note|demo\/other|sensitive-|elsewhere/);
+  assert.ok([...files.keys()].some((name) => name.startsWith('transcripts/')));
+  assert.match(exported, /agent_session/);
   const catalog = files.get('workstreams.json')!.toString();
   for (const key of related.scope.links) {
     assert.ok(catalog.includes(key));
@@ -563,4 +573,35 @@ it('limits explicit and automatic links to registered personal repositories', (t
   const { remote, files } = fake();
   sync(store, 'cloud', cache, repo, remote, now, roots, allowedRepos, true, related.scope);
   assert.match(files.get('workstreams.json')!.toString(), /ws-related-/);
+});
+
+it('ignores temp scratch files but still blocks sessions that touch unregistered checkouts', async (t) => {
+  const { cache, store, roots, scan } = linkedFixture(t);
+  const a = roots[0]!.path;
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-scratch-'));
+  const foreign = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-foreign-'));
+  execFileSync('git', ['init', '-q'], { cwd: foreign });
+  t.after(() => {
+    fs.rmSync(scratch, { recursive: true, force: true });
+    fs.rmSync(foreign, { recursive: true, force: true });
+  });
+  const session = (id: string, file: string) => {
+    const dest = path.join(cache, 'projects', id + '.jsonl');
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    for (const row of [
+      { sessionId: id, cwd: a, type: 'user', message: { content: 'plan' } },
+      {
+        sessionId: id,
+        cwd: a,
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', name: 'Write', input: { file_path: file } }] },
+      },
+    ])
+      fs.appendFileSync(dest, JSON.stringify({ timestamp: now.toISOString(), ...row }) + '\n');
+  };
+  session('scratch', path.join(scratch, 'notes.md'));
+  session('foreign', path.join(foreign, 'deleted', 'file.ts'));
+  await scan();
+  assert.equal(store.blockedSession('claude', 'scratch'), false);
+  assert.equal(store.blockedSession('claude', 'foreign'), true);
 });
