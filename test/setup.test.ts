@@ -397,7 +397,23 @@ it('keeps agent help and installed skills in step with setup, adoption and GitHu
   for (const needle of [' setup --store OWNER/REPO --store-account LOGIN --personal DIR', ' cloud-init --store', 'gh auth login', 'adds any other checkout', 'never block upload'])
     assert.ok(text.includes(needle), needle);
   assert.ok(!text.includes('--profile work'));
-  w.run(['setup', '--store', 'personal/memory', '--store-account', 'personal', '--personal', w.home, '--offline', '--no-schedule', '--no-hooks']);
+  const installed = w.run([
+    'setup',
+    '--store',
+    'personal/memory',
+    '--store-account',
+    'personal',
+    '--personal',
+    w.home,
+    '--offline',
+    '--no-schedule',
+    '--no-hooks',
+  ]).installed;
+  assert.deepEqual(installed, [
+    path.join(w.home, '.agents', 'skills', 'daytrace', 'SKILL.md'),
+    path.join(w.home, '.claude', 'skills', 'daytrace', 'SKILL.md'),
+    path.join(w.home, '.gemini', 'config', 'skills', 'daytrace', 'SKILL.md'),
+  ]);
   const skill = fs.readFileSync(path.join(w.home, '.claude', 'skills', 'daytrace', 'SKILL.md'), 'utf8');
   assert.match(skill, /setup --store personal\/memory --store-account personal --personal DIR/);
   assert.match(skill, /gh auth login as personal/);

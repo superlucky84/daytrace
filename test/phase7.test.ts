@@ -14,14 +14,16 @@ it('installs the release offline and recovers work across two machines and a dis
     npm_config_cache: path.join(dir, 'npm-cache'),
     GIT_CONFIG_NOSYSTEM: '1',
   };
-  const pack = (...args: string[]) =>
-    JSON.parse(
+  const pack = (...args: string[]) => {
+    const parsed = JSON.parse(
       execFileSync(
         'npm',
         ['pack', '--offline', '--ignore-scripts', '--json', '--pack-destination', dir, ...args],
         { env, encoding: 'utf8' },
       ),
-    )[0];
+    );
+    return Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
+  };
   const preview = pack('--dry-run');
   const actual = pack();
   assert.deepEqual(actual.files, preview.files);

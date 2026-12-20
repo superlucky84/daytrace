@@ -17,12 +17,13 @@ it('bootstraps three version-pinned skills from a clean npx cache without a glob
     npm_config_audit: 'false',
     npm_config_update_notifier: 'false',
   };
-  const [pkg] = JSON.parse(
+  const packed = JSON.parse(
     execFileSync('npm', ['pack', '--ignore-scripts', '--offline', '--json', '--pack-destination', home], {
       env: { ...env, npm_config_cache: path.join(home, 'pack-cache') },
       encoding: 'utf8',
     }),
   );
+  const pkg = Array.isArray(packed) ? packed[0] : Object.values(packed)[0];
   assert.equal(pkg.name, '@kimjinwoo/daytrace');
   const { version, integrity, filename } = pkg;
   const data = fs.readFileSync(path.join(home, filename));

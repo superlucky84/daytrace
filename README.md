@@ -30,7 +30,7 @@ Claude Code on the web 기준입니다. 세션 제목 표시줄의 클라우드 
 1. **Setup script**에 다음 한 줄을 넣습니다.
 
    ```sh
-   npx -y @kimjinwoo/daytrace@0.1.4 cloud-init --store superlucky84/daytrace-store --store-account superlucky84
+   npx -y @kimjinwoo/daytrace@0.1.5 cloud-init --store superlucky84/daytrace-store --store-account superlucky84
    ```
 
 2. **Repositories**에 `superlucky84/daytrace-store`를 추가하고, 새 세션을 그 저장소가 선택된 상태로 시작합니다. Default 환경에는 이 목록이 없으니 새 환경을 만드세요. 이 저장소에도 Claude GitHub App이 설치되어 있어야 합니다.
@@ -39,7 +39,7 @@ Claude Code on the web 기준입니다. 세션 제목 표시줄의 클라우드 
 - 대화 도중 관련 저장소를 그 폴더 밖(`~/other`, `/tmp/other` 등)에 클론해 함께 고쳐도, 대화가 건드린 저장소는 다음 수집 때 자동으로 범위에 추가됩니다. 대화와 그 저장소의 커밋이 모두 올라갑니다.
 - 수집은 Claude Code 훅이 응답이 끝날 때마다(최소 60초 간격) 백그라운드에서 하고, 세션이 끝날 때 한 번 더 합니다. 시작 스크립트 시점에 저장소에 접근하지 못해도 실패하지 않으며 세션 안에서 다시 시도합니다.
 - 클라우드 세션에서는 `gh auth login`이 필요 없습니다. 새 세션마다 환경이 GitHub 토큰을 넣어 주고, 그 토큰은 세션에 선택된 저장소에만 접근하므로 2번의 저장소 추가가 곧 로그인입니다.
-- 버전(`@0.1.4`)을 고정하면 캐시된 환경과 설치된 스킬의 버전이 일치합니다. 새 버전으로 올릴 때 이 숫자만 바꾸세요.
+- 버전(`@0.1.5`)을 고정하면 캐시된 환경과 설치된 스킬의 버전이 일치합니다. 새 버전으로 올릴 때 이 숫자만 바꾸세요.
 - 다른 클라우드 VM에서는 체크아웃 후 같은 명령을 실행하고, 필요하면 `--root 체크아웃들의_상위폴더`를 붙이세요.
 
 ### 3. 확인

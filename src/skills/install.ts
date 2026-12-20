@@ -12,7 +12,7 @@ function roots() {
   return {
     codex: path.join(home, '.agents', 'skills'),
     claude: path.join(process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'skills'),
-    antigravity: path.join(home, '.gemini', 'antigravity', 'skills'),
+    antigravity: path.join(home, '.gemini', 'config', 'skills'),
   };
 }
 
