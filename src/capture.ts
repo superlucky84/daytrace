@@ -110,6 +110,17 @@ function recordCapture(home: string, record: object) {
   }
 }
 
+/** Save cloud-adopted checkouts as personal roots so later captures keep them. */
+function registerRoots(configPath: string, dirs: readonly string[]) {
+  const cfg = readConfig(configPath);
+  const workspaces = [...(cfg.workspaces ?? [])];
+  for (const dir of dirs)
+    if (!workspaces.some((w) => path.resolve(w.path) === dir)) workspaces.push({ path: dir, profile: 'personal' });
+  const temp = configPath + '.' + process.pid;
+  fs.writeFileSync(temp, JSON.stringify({ ...cfg, workspaces }, null, 2) + '\n', { mode: 0o600 });
+  fs.renameSync(temp, configPath);
+}
+
 export interface CaptureOutcome {
   data: Record<string, unknown>;
   human: string[];
@@ -211,6 +222,18 @@ export async function runCapture(
     const scope = capture ? new Set(repos.map((r) => r.repo_id)) : undefined;
     const related = capture ? relatedCapture(store, machineId, env, repos, policies) : undefined;
     if (extra.length) related?.explicit(extra);
+    // Cloud VMs hold only checkouts brought in for this work: add any a session used.
+    const adopted: string[] = [];
+    const adoptCheckout =
+      related && env === 'cloud'
+        ? (dir: string) => {
+            const result = related.adopt(dir);
+            if (!result) return undefined;
+            scope!.add(result.repo_id);
+            if (!adopted.includes(result.repo_path)) adopted.push(result.repo_path);
+            return result.repo_id;
+          }
+        : undefined;
     const agents: AgentLogsScanResult | null = skipAgents
       ? null
       : await scanAgentLogs({
@@ -219,13 +242,15 @@ export async function runCapture(
           queueSummaries: !!cfg.ai_provider,
           allowedRepos: scope,
           roots: policies,
+          adoptCheckout,
           linkRepositories: related?.link,
           transcriptCacheDir: paths.transcriptCacheDir,
           machineId,
           env,
         });
 
-    if (related?.scope.repos.size) store.applyPolicies(machineId, policies);
+    if (related?.scope.repos.size || adopted.length) store.applyPolicies(machineId, policies);
+    if (adopted.length) registerRoots(paths.configPath, adopted);
     const ai = summarize(
       store,
       paths.transcriptCacheDir,
@@ -284,6 +309,7 @@ export async function runCapture(
       human.push(
         `Synced ${result.repo} · ${result.writes} writes · ${result.pulled} new events · ${ai.summarized} summaries`,
       );
+    for (const dir of adopted) human.push('Added checkout used in this session: ' + dir);
     for (const id of related?.scope.links ?? []) human.push('Linked Git workstream ' + id);
     human.push(`Scanned ${repos.length} git repo(s) [machine=${machineId}, env=${env}]:`);
     for (const r of repos)
@@ -311,6 +337,7 @@ export async function runCapture(
           ? { repositories: [...related.scope.repos], workstreams: [...related.scope.links] }
           : undefined,
         repos_scanned: repos.length,
+        adopted: adopted.length ? adopted : undefined,
         repos,
         agents,
       },
