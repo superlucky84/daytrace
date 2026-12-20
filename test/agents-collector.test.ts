@@ -394,3 +394,37 @@ it('isolates rotated sessions, deduplicates replies and retries failed writes', 
   fs.appendFileSync(file, "invalid\n");
   assert.match((await scan()).failures[0]!.reason, /malformed/);
 });
+
+it('summarizes a session by its title or first request, not a mid-turn note', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'summary-'));
+  const store = new DaytraceStore();
+  t.after(() => {
+    store.close();
+    fs.rmSync(dir, { recursive: true });
+  });
+  const claudeRoot = path.join(dir, 'claude');
+  const file = path.join(claudeRoot, 'projects', '-work', 's-1.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const line = (rec: object) => fs.appendFileSync(file, JSON.stringify({ sessionId: 's-1', cwd: dir, ...rec }) + '\n');
+  const scan = () =>
+    scanAgentLogs({ store, machineId: 'm', env: 'local', transcriptCacheDir: path.join(dir, 'cache'),
+      codexHome: path.join(dir, 'none'), claudeRoot, antigravityRoots: [], wmuxDbPath: path.join(dir, 'none') });
+  line({ type: 'user', timestamp: '2026-12-19T01:00:00Z', message: { role: 'user', content: '결제 재시도 백오프 고쳐줘' } });
+  line({
+    type: 'assistant',
+    timestamp: '2026-12-19T01:00:05Z',
+    message: { role: 'assistant', content: [{ type: 'text', text: '먼저 관련 코드를 확인해 보겠습니다.' }, { type: 'tool_use', name: 'Read', input: {} }] },
+  });
+  await scan();
+  const ws = () => store.sessionWorkstream('claude', 's-1')!;
+  assert.equal(ws().summary, '결제 재시도 백오프 고쳐줘');
+  const events = () => store.getEvents({ repo_id: 'unmapped:local' }).filter((e) => e.kind === 'agent_session');
+  assert.ok(events().every((e) => !e.summary.includes('확인해 보겠습니다')));
+
+  line({ type: 'ai-title', aiTitle: 'Fix payment retry backoff' });
+  line({ type: 'assistant', timestamp: '2026-12-19T01:10:00Z', message: { role: 'assistant', content: [{ type: 'text', text: '테스트를 돌려 보겠습니다.' }] } });
+  await scan();
+  assert.equal(ws().title, 'Fix payment retry backoff');
+  assert.equal(ws().summary, '결제 재시도 백오프 고쳐줘', 'title is shown already, so the request stays');
+  assert.equal(events()[0]?.summary, 'Fix payment retry backoff', 'newest event');
+});

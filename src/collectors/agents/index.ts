@@ -385,9 +385,13 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     mergedTranscript.source_end = parsed.nextCursor.byte_offset;
     const written = writeDistilledTranscriptGz(transcriptCacheDir, mergedTranscript);
 
+    // A session summary says what the session is about. The latest reply is often a
+    // mid-turn note ("let me check ...") when capture runs during a turn, and it
+    // misleads whoever reads the record later, so it is only the last resort.
     const summaryBase =
-      delta.last_assistant_reply ??
+      delta.title ??
       delta.first_user_prompt ??
+      delta.last_assistant_reply ??
       `${delta.provider} session ${delta.session_id}`;
     const summaryText = redactText(summaryBase.slice(0, 240));
     const updatedMs = Date.parse(delta.updated_at) || nowMs;
@@ -447,7 +451,11 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
         `${delta.provider} — ${repoId.split('/').pop() ?? delta.session_id}`,
       status: matchingWs?.status ?? 'active',
       status_at: updatedMs,
-      summary: summaryText,
+      // When the session title already names this workstream, the first request adds more.
+      summary:
+        ownWorkstream && delta.title && delta.first_user_prompt
+          ? redactText(delta.first_user_prompt.slice(0, 240))
+          : summaryText,
       summary_rank: SUMMARY_RANK.agent,
       summary_at: updatedMs,
       ...(files.length ? { files } : {}),
