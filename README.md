@@ -6,21 +6,21 @@ Codex·Claude Code·Antigravity로 여러 저장소와 컴퓨터를 오가며 �
 
 ## 시작하기 (0.1.4 이상)
 
-준비물: Node.js 22.13 이상, 로그인된 GitHub CLI(`gh auth login`), 기록을 모을 **비공개** 저장소 하나(예: `OWNER/daytrace-store`). 아래 `OWNER/daytrace-store`와 `LOGIN`(그 저장소에 접근하는 GitHub 로그인)을 본인 값으로 바꾸세요. 저장소가 아직 없고 소유자가 `LOGIN`이면 명령 끝에 `--create-private`를 붙여 만들 수 있습니다.
+준비물: Node.js 22.13 이상, `superlucky84`로 로그인된 GitHub CLI(`gh auth login`), 기록을 모을 **비공개** 저장소 `superlucky84/daytrace-store`. 프로젝트는 `~/project` 아래에 있다고 보고 아래 명령을 그대로 붙여 넣으면 됩니다. 저장소가 아직 없으면 로컬 명령 끝에 `--create-private`를 붙여 한 번만 만드세요.
 
 ### 1. 로컬 컴퓨터 — 한 번만
 
 터미널의 **어느 폴더에서 실행해도 됩니다.** 기록할 프로젝트들이 들어 있는 상위 폴더를 지정하세요.
 
 ```sh
-npx -y @kimjinwoo/daytrace@latest setup --store OWNER/daytrace-store --store-account LOGIN --personal ~/dev
+npx -y @kimjinwoo/daytrace@latest setup --store superlucky84/daytrace-store --store-account superlucky84 --personal ~/project
 ```
 
 - `--personal DIR`: 그 아래 모든 Git 저장소(4단계 깊이까지)를 대화까지 전체 동기화합니다. 폴더마다 반복할 수 있습니다. 올리면 안 되는 저장소는 이 폴더들 밖에 두세요.
 - 하는 일: 폴더 등록 → Codex·Claude Code·Antigravity 스킬 설치 → Claude Code 훅 설치(응답이 끝날 때마다 백그라운드 수집) → 첫 수집·업로드 → macOS면 10분마다와 로그인 직후 자동 수집 예약.
 - **재부팅 후에는 할 일이 없습니다.** macOS는 로그인하면 다시 돌고, 에이전트를 열어 둘 필요도 없습니다. 다른 OS는 Claude Code 훅이 수집합니다.
 - 폴더를 추가하려면 같은 명령을 `--personal 새폴더`로 다시 실행하세요. 기존 폴더와 제한은 유지됩니다.
-- `gh`가 없거나 로그인 전이어도 등록·스킬·훅·예약·로컬 색인은 끝나고, 업로드만 실패하며 원인과 다음 할 일을 알려 줍니다. `brew install gh`(macOS, 그 외는 https://cli.github.com) 후 `gh auth login`으로 `LOGIN` 계정에 한 번 로그인하면, 다음 자동 수집이 밀린 기록을 올립니다. 바로 올리려면 같은 setup 명령을 다시 실행하세요. 로그인은 컴퓨터마다 한 번이고 재부팅 후에도 유지됩니다.
+- `gh`가 없거나 로그인 전이어도 등록·스킬·훅·예약·로컬 색인은 끝나고, 업로드만 실패하며 원인과 다음 할 일을 알려 줍니다. `brew install gh`(macOS, 그 외는 https://cli.github.com) 후 `gh auth login`으로 `superlucky84` 계정에 한 번 로그인하면, 다음 자동 수집이 밀린 기록을 올립니다. 바로 올리려면 같은 setup 명령을 다시 실행하세요. 로그인은 컴퓨터마다 한 번이고 재부팅 후에도 유지됩니다.
 - 대화를 올리지 않으려면 `--no-agents`(Git·문서·체크포인트만, 이후 자동 수집에도 적용, 해제는 `--agents`). 예약 간격은 `--every 30m`, 예약이나 훅이 필요 없으면 `--no-schedule`, `--no-hooks`.
 
 ### 2. 클라우드 — 환경 설정에 한 번
@@ -30,10 +30,10 @@ Claude Code on the web 기준입니다. 세션 제목 표시줄의 클라우드 
 1. **Setup script**에 다음 한 줄을 넣습니다.
 
    ```sh
-   npx -y @kimjinwoo/daytrace@0.1.4 cloud-init --store OWNER/daytrace-store --store-account LOGIN
+   npx -y @kimjinwoo/daytrace@0.1.4 cloud-init --store superlucky84/daytrace-store --store-account superlucky84
    ```
 
-2. **Repositories**에 `OWNER/daytrace-store`를 추가하고, 새 세션을 그 저장소가 선택된 상태로 시작합니다. Default 환경에는 이 목록이 없으니 새 환경을 만드세요. 이 저장소에도 Claude GitHub App이 설치되어 있어야 합니다.
+2. **Repositories**에 `superlucky84/daytrace-store`를 추가하고, 새 세션을 그 저장소가 선택된 상태로 시작합니다. Default 환경에는 이 목록이 없으니 새 환경을 만드세요. 이 저장소에도 Claude GitHub App이 설치되어 있어야 합니다.
 
 - 시작 스크립트는 체크아웃들이 들어 있는 폴더에서 실행되고, **그 폴더 전체**를 수집 범위로 등록합니다. 어느 저장소에서 대화를 시작하든, 도중에 다른 저장소로 옮겨 가든 모두 수집합니다.
 - 대화 도중 관련 저장소를 그 폴더 밖(`~/other`, `/tmp/other` 등)에 클론해 함께 고쳐도, 대화가 건드린 저장소는 다음 수집 때 자동으로 범위에 추가됩니다. 대화와 그 저장소의 커밋이 모두 올라갑니다.
@@ -93,7 +93,7 @@ Check the expected `repo` and `login` in `doctor`, plus `hooks`, `schedule`, `ro
 
 Give Codex, Claude Code or Antigravity this instruction with the approved private repository and GitHub login.
 
-> Run `npx -y @kimjinwoo/daytrace agents help` and follow the guide. Reuse my configured store. If setup is needed, use OWNER/REPO and LOGIN. Do not upload anything until the export policy is clear.
+> Run `npx -y @kimjinwoo/daytrace agents help` and follow the guide. Reuse my configured store. If setup is needed, use superlucky84/daytrace-store and superlucky84. Do not upload anything until the export policy is clear.
 
 Use `agents help --json` for structured steps. Help works before setup and does not install skills, sign in to GitHub or collect logs. Put the instruction in persistent agent settings to reuse it across environments.
 
@@ -104,14 +104,14 @@ The installed skills pin the npm version that installed them. Refresh them by ru
 For the remaining examples, replace the leading `daytrace` with `npx -y @kimjinwoo/daytrace` when using npm. From a source checkout, build with `npm ci && npm run build` and run `node bin/daytrace.js`.
 
 ```sh
-daytrace init --root ~/work --profile work
+daytrace init --root ~/project
 daytrace doctor
 daytrace scan
 daytrace sync
 daytrace show SESSION_OR_WORKSTREAM_ID --transcript
 ```
 
-If the store is missing, check the active account and permissions. Only run `daytrace init --root ~/work --profile work --create-private` if you want to create `<login>/daytrace-store`. A workstream ID selects its most recent session.
+If the store is missing, check the active account and permissions. Only run `daytrace init --root ~/project --create-private` if you want to create `superlucky84/daytrace-store`. A workstream ID selects its most recent session.
 
 The work profile defaults to `summary-only`. Personal defaults to `full`, including distilled conversations. Set `--policy local-only` to exclude a repository. Agent discovery searches the user's agent log directories independently of the Git roots. A session that spans repositories uploads under its starting repository when every repository it touched is a registered personal/full one. Paths outside project checkouts (dotfiles, editor and tmux settings, a home folder kept in Git, hidden tool folders, system and package paths, temp files and temp clones) are ignored for this decision. Sessions that touch an unregistered project checkout or a restricted root stay local. Use `scan --no-agents` to skip collection. Review your policies before the first sync. Policy changes do not erase data already published.
 
@@ -119,10 +119,10 @@ Sync pulls the catalog and three calendar months of events. If access fails, kee
 
 ## One destination across accounts and fresh VMs
 
-Use Node.js 22.13+ with SQLite enabled, npm and a recent GitHub CLI. Choose a private repository where storing this information is permitted. In the examples, replace OWNER and LOGIN with the repository owner and your selected GitHub login.
+Use Node.js 22.13+ with SQLite enabled, npm and a recent GitHub CLI. Choose a private repository where storing this information is permitted. The examples use the store `superlucky84/daytrace-store`, the GitHub login `superlucky84` and projects under `~/project`.
 
 ```sh
-daytrace init --store OWNER/daytrace-store --store-account LOGIN --root ~/work --profile work
+daytrace init --store superlucky84/daytrace-store --store-account superlucky84 --root ~/project
 daytrace skill install
 daytrace doctor
 ```
@@ -132,7 +132,7 @@ With a fixed store, omitting `--store-account` lets an authorized active account
 If GitHub authentication is unavailable during setup, install the skills and save the destination for later.
 
 ```sh
-npx -y @kimjinwoo/daytrace bootstrap --store OWNER/daytrace-store --store-account LOGIN --offline
+npx -y @kimjinwoo/daytrace bootstrap --store superlucky84/daytrace-store --store-account superlucky84 --offline
 ```
 
 This setup-only command skips GitHub requests and collection. npm still needs network access or a cached package. After authentication, use `recent --pull` for context, then follow the capture instructions above. Do not combine `--offline` with `--capture`. Keep credentials in the environment's secret manager. `setup --offline` also works: it registers folders and indexes them locally, and the next capture uploads.
@@ -214,10 +214,10 @@ Use the [setup above](#시작하기-014-이상) from 0.1.4 on. Older releases ha
 
 ```sh
 # 0.1.3: register, capture and schedule selected roots (macOS)
-npx -y @kimjinwoo/daytrace@0.1.3 bootstrap --store OWNER/daytrace-store --store-account LOGIN \
+npx -y @kimjinwoo/daytrace@0.1.3 bootstrap --store superlucky84/daytrace-store --store-account superlucky84 \
   --root . --capture --maintenance --schedule 10m --json
 # 0.1.2: setup and first capture are separate
-npx -y @kimjinwoo/daytrace@0.1.2 bootstrap --store OWNER/daytrace-store --store-account LOGIN --root . --json &&
+npx -y @kimjinwoo/daytrace@0.1.2 bootstrap --store superlucky84/daytrace-store --store-account superlucky84 --root . --json &&
 npx -y @kimjinwoo/daytrace@0.1.2 capture --root . --maintenance --json
 ```
 
