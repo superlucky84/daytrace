@@ -1,37 +1,78 @@
 # daytrace
-Personal cross-repo working memory for developers and AI coding agents — track git activity, deleted branches, docs, and Claude/Codex/Antigravity sessions across machines.
 
-## Let an agent set up Daytrace
+Recall work across repositories and machines with Codex, Claude Code and Antigravity. Daytrace tracks Git activity, deleted branches, document locations, checkpoints and approved agent sessions in a private GitHub store.
 
-Give Codex, Claude Code or Antigravity this instruction along with the approved private repository and GitHub login.
+[Setup with 0.1.2](#setup-with-012) · [Cloud startup](#cloud-startup) · [Mac setup](#mac-setup) · [Agent instructions](#agent-instructions) · [Retention](#long-term-retention)
+
+**Check the published version** with `npm view @kimjinwoo/daytrace version`. Use the two commands below for `0.1.2`. The one-command examples require `0.1.3` or later. Earlier versions can accept the extra flags without starting collection.
+
+Use Node.js 24 LTS, npm and an authenticated GitHub CLI. Node.js 22.13+ enables SQLite by default. Replace `OWNER/daytrace-store` with your private GitHub repository and `LOGIN` with the GitHub account that has access. The npm scope `@kimjinwoo` stays the same.
+
+**Before uploading**, choose an approved repository. New personal roots default to full sync, including existing distilled sessions. For authorized work metadata only, use `--profile work` on the root and `--no-agents` on each capture. See [export policies](#sync-with-a-private-github-store).
+
+## Setup with 0.1.2
+
+Run these commands from the intended Git repository. On **0.1.2**, setup and first capture are separate. The first command registers the root, installs all three skills and pulls existing context. The second scans and syncs the selected root.
+
+```sh
+npx -y @kimjinwoo/daytrace@0.1.2 bootstrap \
+  --store OWNER/daytrace-store --store-account LOGIN --root . --json &&
+npx -y @kimjinwoo/daytrace@0.1.2 capture --root . --maintenance --json
+```
+
+For a fresh cloud VM, put both commands in its startup script after checkout and authentication. Run them as the agent user, in the approved repository. For setup without collection, omit the trailing `&&` and the second command.
+
+## Cloud startup
+
+**Requires 0.1.3 or later.** Use this single command instead of the two above. Run it at the start of each fresh environment, before the agent loads skills. If the startup directory varies, replace `.` with the absolute checkout path. Avoid a workspace parent containing unrelated repositories.
+
+```sh
+npx -y @kimjinwoo/daytrace@0.1.3 bootstrap \
+  --store OWNER/daytrace-store --store-account LOGIN \
+  --root . --capture --maintenance --json
+```
+
+Startup captures work already on disk. For work created **after startup**, the agent skill requests another capture before handoff. A temporary VM may not expose native chat logs or run an exit hook. Save a checkpoint and sync before discarding it. See [recall and checkpoints](#recall-and-checkpoint-work).
+
+## Mac setup
+
+**Requires 0.1.3 or later.** Run once from the approved repository in a macOS login session. This captures immediately and installs a user LaunchAgent for subsequent runs.
+
+```sh
+npx -y @kimjinwoo/daytrace@0.1.3 bootstrap \
+  --store OWNER/daytrace-store --store-account LOGIN \
+  --root . --capture --maintenance --schedule 10m --json
+```
+
+- **After reboot**, log in normally. The job resumes every ten minutes. You do not need to rerun setup or keep an agent open.
+- Omit `--schedule 10m` for a single capture. This leaves any existing schedule in place. To stop the job, run `npx -y @kimjinwoo/daytrace schedule uninstall`.
+- One schedule is shared by the user. Replacing it updates the roots and flags. Repeat `--root` for each approved folder. Reinstall after moving Node.js or upgrading the scheduled CLI. Version 0.1.3 copies the scheduled CLI out of the temporary npx cache.
+
+**Still on 0.1.2?** After the two setup commands above, use the following command to schedule **all registered roots**. Review them first. On this version the scheduled executable can disappear if you clear the npx cache. Rerun the schedule command if that happens.
+
+```sh
+npx -y @kimjinwoo/daytrace@0.1.2 schedule install --interval 10m --maintenance
+```
+
+## Check the result
+
+```sh
+npx -y @kimjinwoo/daytrace --version
+npx -y @kimjinwoo/daytrace doctor --json
+npx -y @kimjinwoo/daytrace recent --fast --json
+```
+
+Check the expected `repo` and `login` in `doctor`. In the capture response, check `repos_scanned`, `sync.outbox` and any `maintenance` errors. A successful upload with no pending items reports `sync.outbox: 0`. On macOS, `scheduled.file` identifies the installed LaunchAgent when scheduling was requested.
+
+## Agent instructions
+
+Give Codex, Claude Code or Antigravity this instruction with the approved private repository and GitHub login.
 
 > Run `npx -y @kimjinwoo/daytrace agents help` and follow the guide. Reuse my configured store. If setup is needed, use OWNER/REPO and LOGIN. Do not upload anything until the export policy is clear.
 
-The guide can be read before setup. Add `--json` for a list of steps and commands. Reading help does not install skills, sign in to GitHub or collect logs. To reuse the instruction in fresh environments, put it in the agent's persistent instructions.
+Use `agents help --json` for structured steps. Help works before setup and does not install skills, sign in to GitHub or collect logs. Put the instruction in persistent agent settings to reuse it across environments.
 
-## Set up with npx
-
-Use Node.js 24 LTS, npm and an authenticated GitHub CLI. Node.js 22.13+ enables SQLite by default. Older Node 22 builds that gate SQLite require the experimental SQLite flag. Use a private store you control. Replace OWNER and LOGIN with the repository owner and the GitHub account authorized to access it.
-
-```sh
-npx @kimjinwoo/daytrace --version
-npx -y @kimjinwoo/daytrace bootstrap --store OWNER/daytrace-store --store-account LOGIN
-npx -y @kimjinwoo/daytrace doctor --json
-```
-
-Bootstrap installs the Codex, Claude Code and Antigravity skills for the current user. Their commands use the exact npm version that installed them. Re-run bootstrap with `npx -y @kimjinwoo/daytrace@latest bootstrap --store OWNER/daytrace-store --store-account LOGIN` to upgrade. Update all clients before enabling automatic maintenance.
-
-## Set up and capture in one command
-
-When the root and session export are approved, run this in the intended Git repository. For a cloud startup script, use an absolute checkout path instead of `.` and run after checkout and GitHub authentication. Keep setup-only bootstrap for environments that cannot upload.
-
-```sh
-npx -y @kimjinwoo/daytrace@0.1.3 bootstrap --store OWNER/daytrace-store --store-account LOGIN --root . --capture --maintenance --json
-```
-
-This installs the skills, pulls context, registers the specified roots and syncs those roots now. Repeated runs reuse the local machine ID and do not weaken existing root policies. For approved work metadata only, replace `--maintenance` with `--profile work --no-agents`. New personal roots default to full transcript export. The initial capture can include existing sessions. New work needs another capture before a temporary VM closes. An agent skill cannot guarantee that it runs on shutdown.
-
-On macOS, append `--schedule 10m` to the first capture command to install a user LaunchAgent. It starts recurring capture after login, including after reboot. This replaces the user's Daytrace schedule, so include all approved roots for that schedule. Repeat `--root` for multiple folders. The CLI copies the npx runtime out of the cache. Reinstall after moving Node.js or upgrading the scheduled CLI. Without a schedule, settings persist but collection depends on a skill invocation or another capture.
+The installed skills pin the npm version that installed them. Refresh them with `npx -y @kimjinwoo/daytrace@latest bootstrap --store OWNER/daytrace-store --store-account LOGIN`. Update all clients before enabling automatic maintenance.
 
 ## Sync with a private GitHub store
 
@@ -63,13 +104,13 @@ daytrace doctor
 
 With a fixed store, omitting `--store-account` lets an authorized active account access the same destination. Specifying a login uses that account for Daytrace only. Authenticate the selected login separately on each machine. Daytrace never changes the active login or writes a token to settings or skills. A missing credential or denied repository stops sync and leaves pending work in the outbox. There is no fallback destination.
 
-For ephemeral VMs, configure the following command once in the environment startup script. Run it as the agent user before skills are discovered.
+If GitHub authentication is unavailable during setup, install the skills and save the destination for later.
 
 ```sh
-npx -y @kimjinwoo/daytrace@0.1.3 bootstrap --store OWNER/daytrace-store --store-account LOGIN --offline
+npx -y @kimjinwoo/daytrace bootstrap --store OWNER/daytrace-store --store-account LOGIN --offline
 ```
 
-The offline flag skips GitHub setup requests. npm still requires the package in its cache or network access. Bootstrap does not upload logs, register a workspace or create a repository. After authentication the skill uses `recent --pull` to load context. Keep credentials in the environment's secret manager.
+This setup-only command skips GitHub requests and collection. npm still needs network access or a cached package. After authentication, use `recent --pull` for context, then follow the capture instructions above. Do not combine `--offline` with `--capture`. Keep credentials in the environment's secret manager.
 
 Use `daytrace skill install --publish` to explicitly publish the portable settings and bundled templates. No workspace paths or machine IDs are published by that command. Remote skill contents must match the bundled templates. Modified remote instructions are ignored. A preexisting unmanaged local skill is preserved.
 
@@ -101,7 +142,7 @@ Only workstreams with known full policies are eligible for AI. With an AI provid
 
 ### Automatic collection
 
-After configuring the permitted workspace roots, use `daytrace schedule install` in a macOS login session to run a one-shot capture every ten minutes by default. Use `daytrace schedule install --interval 15m` to select a period from 1 to 1440 minutes. Use `daytrace schedule uninstall` to remove it. The job relies on the user's GitHub CLI credentials and executable paths. It does not store authentication tokens in the plist.
+For all registered roots, use `daytrace schedule install` in a macOS login session to run a one-shot capture every ten minutes by default. Use `daytrace schedule install --interval 15m` to select a period from 1 to 1440 minutes. Use `daytrace schedule uninstall` to remove it. The job relies on the user's GitHub CLI credentials and executable paths. It does not store authentication tokens in the plist.
 
 Run `daytrace skill install` after upgrading an older installation. The skills request context on startup and a checkpoint plus capture before handoff. Cloud setup must still make the CLI and skills available to each VM. An agent may not run the skill before abrupt termination.
 
@@ -137,8 +178,7 @@ After sync succeeds, archive and gc each check up to 25 eligible remote candidat
 
 Check the JSON `maintenance` array for per-job errors. Successful sync remains successful when a maintenance job fails. The next eligible capture retries failed jobs. Abrupt termination can delay maintenance until the next capture and a stale lock expires after 30 minutes.
 
-For unattended runs on macOS, use `daytrace schedule install --interval 10m --maintenance`. Reinstall without `--maintenance` to disable the scheduler's cleanup. External schedulers can run `daytrace capture --scheduled --maintenance` with registered workspaces.
-
+For unattended runs on macOS, use `daytrace schedule install --interval 10m --maintenance`. This replaces the schedule and targets all registered roots. For selected roots on 0.1.3+, use the [Mac setup](#mac-setup). To disable scheduled cleanup, repeat the same scheduling command without `--maintenance`. External schedulers can run `daytrace capture --scheduled --maintenance` with registered workspaces.
 
 ## Publish from a version tag
 
