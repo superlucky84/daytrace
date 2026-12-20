@@ -30,7 +30,7 @@ Claude Code on the web 기준입니다. 세션 제목 표시줄의 클라우드 
 1. **Setup script**에 다음 한 줄을 넣습니다.
 
    ```sh
-   npx -y @kimjinwoo/daytrace@0.1.5 cloud-init --store superlucky84/daytrace-store --store-account superlucky84
+   npx -y @kimjinwoo/daytrace@0.1.6 cloud-init --store superlucky84/daytrace-store --store-account superlucky84
    ```
 
 2. **Repositories**에 `superlucky84/daytrace-store`를 추가하고, 새 세션을 그 저장소가 선택된 상태로 시작합니다. Default 환경에는 이 목록이 없으니 새 환경을 만드세요. 이 저장소에도 Claude GitHub App이 설치되어 있어야 합니다.
@@ -39,7 +39,7 @@ Claude Code on the web 기준입니다. 세션 제목 표시줄의 클라우드 
 - 대화 도중 관련 저장소를 그 폴더 밖(`~/other`, `/tmp/other` 등)에 클론해 함께 고쳐도, 대화가 건드린 저장소는 다음 수집 때 자동으로 범위에 추가됩니다. 대화와 그 저장소의 커밋이 모두 올라갑니다.
 - 수집은 Claude Code 훅이 응답이 끝날 때마다(최소 60초 간격) 백그라운드에서 하고, 세션이 끝날 때 한 번 더 합니다. 시작 스크립트 시점에 저장소에 접근하지 못해도 실패하지 않으며 세션 안에서 다시 시도합니다.
 - 클라우드 세션에서는 `gh auth login`이 필요 없습니다. 새 세션마다 환경이 GitHub 토큰을 넣어 주고, 그 토큰은 세션에 선택된 저장소에만 접근하므로 2번의 저장소 추가가 곧 로그인입니다.
-- 버전(`@0.1.5`)을 고정하면 캐시된 환경과 설치된 스킬의 버전이 일치합니다. 새 버전으로 올릴 때 이 숫자만 바꾸세요.
+- 버전(`@0.1.6`)을 고정하면 캐시된 환경과 설치된 스킬의 버전이 일치합니다. 새 버전으로 올릴 때 이 숫자만 바꾸세요.
 - 다른 클라우드 VM에서는 체크아웃 후 같은 명령을 실행하고, 필요하면 `--root 체크아웃들의_상위폴더`를 붙이세요.
 
 ### 3. 확인
@@ -52,7 +52,7 @@ npx -y @kimjinwoo/daytrace@latest doctor
 
 ### 찾기
 
-에이전트에게 "저번에 결제 재시도 손대던 거 어디였지?"처럼 물으면 설치된 스킬이 아래 명령을 씁니다. 직접 실행해도 됩니다.
+에이전트에게 "저번에 결제 재시도 손대던 거 어디였지?", "지난주에 왜 이렇게 바꿨더라?"처럼 물을 때만 설치된 스킬이 아래 명령을 씁니다. "이 파일의 이 버그 고쳐줘" 같은 평소 작업에서는 기록을 읽지 않고 현재 코드만 봅니다. 기록은 과거의 힌트라서, 실제 파일·브랜치와 다르면 에이전트가 현재 코드를 우선하도록 안내되어 있습니다. 직접 실행해도 됩니다.
 
 ```sh
 npx -y @kimjinwoo/daytrace@latest recent --pull
@@ -172,7 +172,7 @@ Only workstreams with known full policies are eligible for AI. With an AI provid
 - **Claude Code hooks**: `daytrace hook install` merges `Stop` and `SessionEnd` entries into `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`) and leaves other hooks untouched. Each hook returns immediately and starts one background capture of all registered roots, at most once a minute; the end of a session runs at once. Invalid JSON in the settings file is reported and never rewritten. Remove the entries marked `# daytrace-hook` to disable them.
 - **macOS launchd**: `daytrace schedule install` runs a one-shot capture of all registered roots every ten minutes and once after login. Use `--interval 15m` to select a period from 1 to 1440 minutes and `daytrace schedule uninstall` to remove it. The job relies on the user's GitHub CLI credentials and executable paths. It does not store authentication tokens in the plist.
 
-Both run a copy of the CLI under `DAYTRACE_HOME/runtime/<version>`, so clearing the npx cache does not break them. Run `setup` again after moving Node.js. The skills still request context on startup and a checkpoint before handoff. An agent without hooks may not capture before abrupt termination.
+Both run a copy of the CLI under `DAYTRACE_HOME/runtime/<version>`, so clearing the npx cache does not break them. Run `setup` again after moving Node.js. The skills read Daytrace only when the user asks about earlier work or requests a handoff note; collection needs no agent action. An agent without hooks may not capture before abrupt termination.
 
 ## Regression and performance checks
 
@@ -200,7 +200,7 @@ Maintenance keeps summaries, decisions, checkpoints, Git events, document locati
 
 ### Automatic maintenance from an agent
 
-After upgrading all clients, refresh managed skills with `daytrace skill install`. Codex, Claude Code and Antigravity use `daytrace capture --maintenance --json` when completing an authorized task; Claude Code hooks and the macOS schedule also pass `--maintenance`. No scheduler is required. If session export is disallowed, the skill uses `--no-agents` and skips automatic maintenance. A plain `capture` without `--maintenance` also skips it.
+After upgrading all clients, refresh managed skills with `daytrace skill install`. Claude Code hooks and the macOS schedule pass `--maintenance`. Where nothing collects automatically (Codex or Antigravity in a temporary cloud VM), the skills run `daytrace capture --maintenance --json` before the VM closes. No scheduler is required. If session export is disallowed, the skill uses `--no-agents` and skips automatic maintenance. A plain `capture` without `--maintenance` also skips it.
 
 After sync succeeds, archive and gc each check up to 25 eligible remote candidates every 24 hours. Compact runs on the first eligible capture of each UTC calendar month. The CLI shares these timestamps across agents and scheduled runs using the same `DAYTRACE_HOME`. A fresh VM with an empty database has its own schedule. Maintenance covers the local database and known eligible sessions across the store, even when capture targets a single root.
 

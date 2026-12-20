@@ -1,6 +1,6 @@
 # daytrace — 설계 문서
 
-- 상태: v0.1 설계 확정 (`DC-01`~`DC-14` 완료), Phase 0~9 구현됨(Phase 9는 v0.1.4 배포 전)
+- 상태: v0.1 설계 확정 (`DC-01`~`DC-14` 완료), Phase 0~9 구현됨(Phase 9는 v0.1.4·v0.1.5 배포, 9.8은 v0.1.6 배포 전)
 - 갱신일: 2026-12-20
 - 기준 요구사항: [요구사항 문서](REQUIREMENTS.md)
 - 연결 문서: [구현 계획](IMPLEMENT.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
@@ -253,7 +253,7 @@ test/                     # 단위·경계·성능·멀티머신 통합 테스�
 - 예약 유지 관리는 선택 사항이다. 성공한 예약 수집 후 24시간마다 작업별 최대 25건을 원격 확인한다. SQLite에 순회 위치와 보관한 세션 시점을 기록한다. 수동 실행은 제한을 두지 않는다.
 
 ## Phase 8.1 에이전트 자동 관리
-Codex, Claude Code, Antigravity의 공통 스킬은 허용된 종료 작업에서 `capture --maintenance --json`(Phase 9 이전: `capture --root . --maintenance --json`)을 호출한다. CLI는 동기화 성공 후 같은 DAYTRACE_HOME에서 예약 실행과 완료 기록을 공유한다. archive와 gc는 각각 24시간, compact는 UTC 달력 월을 기준으로 한다. 실패한 작업은 완료를 기록하지 않는다. 세션 수집을 제외한 실행은 자동 관리도 생략한다.
+Codex, Claude Code, Antigravity의 공통 스킬은 허용된 종료 작업에서 `capture --maintenance --json`(Phase 9 이전: `capture --root . --maintenance --json`)을 호출한다. v0.1.6부터는 자동 수집이 없는 환경에서만 호출한다(9.8). CLI는 동기화 성공 후 같은 DAYTRACE_HOME에서 예약 실행과 완료 기록을 공유한다. archive와 gc는 각각 24시간, compact는 UTC 달력 월을 기준으로 한다. 실패한 작업은 완료를 기록하지 않는다. 세션 수집을 제외한 실행은 자동 관리도 생략한다.
 
 ## v0.1.1 npm 배포
 
@@ -297,12 +297,12 @@ capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 �
 - 모든 `capture`(동기화 단계)는 `$DAYTRACE_HOME/last-capture.json`에 `{at, ok, trigger(manual|scheduled|hook|setup), error?, outbox, repos, sessions}`를 기록한다. `doctor`는 이 값과 환경, 머신 ID, 등록 루트, `no_agents`, 훅 설치 이벤트, LaunchAgent 설치 여부(macOS 외 `{supported:false}`)를 보여 주고, 클라우드에서 원격 연결이 실패하면 저장소를 환경의 저장소 목록에 추가하라는 `hint`를 붙인다.
 
 ### 9.3 수집 범위와 스킬 명령
-- `capture`·`scan`에 `--root`가 없으면 등록된 모든 루트가 범위다(등록 루트가 없으면 현재 폴더). 스킬은 `capture --maintenance --json`, `capture --no-agents --json`, `scan --no-agents --json`을 사용하고, 설정이 없으면 로컬은 `setup`, 클라우드는 `cloud-init`을 안내한다. `--root .`는 `--related-root`처럼 명시 범위가 필요할 때만 쓴다.
+- `capture`·`scan`에 `--root`가 없으면 등록된 모든 루트가 범위다(등록 루트가 없으면 현재 폴더). 스킬은 자동 수집이 없는 환경에서만 `capture --maintenance --json`·`capture --no-agents --json`을, 체크포인트가 스캔을 요구할 때만 `scan --no-agents --json`을 사용하고(9.8), 설정이 없으면 로컬은 `setup`, 클라우드는 `cloud-init`을 안내한다. `--root .`는 `--related-root`처럼 명시 범위가 필요할 때만 쓴다.
 - `scan`·`capture`·`setup`·`cloud-init`·`init`·`bootstrap`은 허용 옵션 목록 밖의 인자를 `invalid_argument`로 거부한다.
 
 ### 9.4 요약 필드 분리와 검색 문맥
 - Workstream 선택 필드: `summary_rank`(0 Git 기계 문구, 1 에이전트 응답·요청, 2 AI 요약·체크포인트), `summary_at`, `state_note`, `state_at`, `status_at`, `commits[]`(`sha`, `subject`, `at`, 최신 20개), `files[]`(`path`, `at`, 최신 40개), `prompts[]`(`text`, `at`, 최신 5개).
-- Git 수집기는 `state_note`·`state_at`·`status`·`status_at`과 순위 0 `summary`를 쓴다. 체크포인트는 `status_at`을 갱신해도 `state_at`은 바꾸지 않으므로 이후 Git 상태 문구가 계속 반영된다. 순위가 높은 요약은 순위 0 문구로 바뀌지 않는다. 체크포인트와 AI 요약은 순위 2, 에이전트 세션 응답은 순위 1이다.
+- Git 수집기는 `state_note`·`state_at`·`status`·`status_at`과 순위 0 `summary`를 쓴다. 체크포인트는 `status_at`을 갱신해도 `state_at`은 바꾸지 않으므로 이후 Git 상태 문구가 계속 반영된다. 순위가 높은 요약은 순위 0 문구로 바뀌지 않는다. 체크포인트와 AI 요약은 순위 2, 에이전트 세션 요약은 순위 1이다. 세션 요약은 세션 제목 → 첫 요청 → 마지막 응답 순으로 고르고, 세션 제목이 이미 작업 흐름 제목이면 첫 요청을 쓴다(v0.1.6, 9.8).
 - Claude Code 로그의 `ai-title`(또는 `summary`) 레코드를 세션 작업 흐름 제목에 사용하고 커서 메타에 보관한다. 세션 작업 흐름에는 저장소 기준 상대 경로의 변경 파일과 첫 요청 문장을 담는다.
 - 동기화: `summary-only`는 `files`·`prompts`를 제거하고 `commits`는 커밋 제목만 유지한다. `local-only`는 기존처럼 전송하지 않는다.
 - SQLite: `workstreams.context_text` 열과 FTS `context_text` 열을 추가한다. `meta.fts_schema = 2`가 없으면 FTS 테이블을 다시 만들고 전체를 재색인한다.
@@ -328,3 +328,10 @@ capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 �
 - 클라우드 훅은 Claude Code가 세션 시작 때 사용자 설정(`~/.claude/settings.json`)을 읽는다는 전제에 기대므로 `doctor`의 `hooks`·`last_capture`로 확인한다. 세션이 끝나기 직전의 마지막 응답은 최소 간격 때문에 최대 60초 늦게 수집될 수 있다(세션 종료 훅은 즉시 실행).
 - 에이전트가 직접 실행한 `capture`와 훅 작업자가 겹칠 수 있다. SQLite `busy_timeout`과 원격 SHA 잠금이 충돌을 처리한다.
 - 이전 버전에서 `blocked:`로 표시된 혼합 세션은 표시가 유지되어 계속 로컬에만 남는다.
+
+### 9.8 필요할 때만 조회 (v0.1.6, RQ-19)
+- 스킬 설명(에이전트가 스킬을 고르는 기준)은 이전 작업 질문, 인수인계 메모 요청, 훅 없는 임시 VM 종료 직전으로 한정하고 한국어 예시 문장을 넣는다. 파일·버그가 분명한 평소 작업은 대상이 아니라고 적는다. 설명은 YAML 일반 문자열로 쓰므로 `: `를 넣지 않는다.
+- 스킬 본문의 순서: 자동 수집이라 평소에는 실행하지 않음 → 기록은 힌트이며 현재 작업 폴더가 우선 → 질문을 받으면 `recall`(주제)·`recent`(하던 일, `--repo`·`--days`로 좁힘) → `show` → 필요할 때만 `--transcript` → 요청 시 `checkpoint` → 자동 수집이 없을 때만 `capture` → 오류·설정 안내.
+- 시작 시 맥락 자동 주입(세션 시작 훅)은 넣지 않는다. 같은 브랜치일 때만 1~2줄 안내하는 방식도 검토했으나, 잘못된 기록이 끼어들 여지를 없애는 쪽을 택했다.
+- `agents help`의 3~5단계도 같은 기준으로 맞춘다. `test/setup.test.ts`가 두 문구를 함께 확인한다.
+- 세션 요약 선택 순서는 9.4에 적었다. 작업 중(예약 수집) 수집돼도 "확인해 보겠습니다" 같은 문장이 요약이 되지 않는다.

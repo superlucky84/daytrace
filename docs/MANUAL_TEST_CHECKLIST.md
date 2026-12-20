@@ -1,6 +1,6 @@
 # daytrace — 수동 검증 체크리스트
 
-- 상태: v0.1.0~v0.1.3 실사용 검증 미실시, Phase 9(v0.1.4) 항목 추가
+- 상태: v0.1.0~v0.1.3 실사용 검증 미실시, Phase 9(v0.1.4) 항목 추가, v0.1.6 필요할 때만 조회 항목 추가
 - 갱신일: 2026-12-20
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [구현 계획](IMPLEMENT.md)
 
@@ -155,3 +155,10 @@
 - [ ] `gh`를 아직 설치하지 않았거나 `gh auth logout`한 맥에서 `setup`을 실행한다. 설치·로그인 명령과 "Local setup is done" 안내가 나오는지 확인하고, `gh auth login` 뒤 10분 안에 예약 수집이 밀린 기록을 올리는지(`doctor`의 `last_capture.ok=true`) 확인한다.
 - [ ] 클라우드 대화에서 `gh auth status`나 `~/.config/gh` 없이도 `doctor`의 원격 확인이 성공하는지(환경이 넣어 준 토큰 사용) 확인한다.
 - [ ] Linux 로컬에서 `setup`이 `scheduled.installed=false`와 이유를 반환하고 Claude Code 훅으로만 수집되는지 확인한다.
+
+### v0.1.6 필요할 때만 조회
+
+- [ ] `setup`(또는 `skill install`)으로 스킬을 갱신한 뒤, Claude Code·Codex·Antigravity에서 "이 파일의 이 버그 고쳐줘"처럼 대상이 분명한 작업을 시킨다. 에이전트가 `daytrace` 명령(`doctor`, `recent`, `scan`, `checkpoint`)을 실행하지 않는지 확인한다.
+- [ ] 같은 에이전트에 "저번에 하던 거 어디였지?", "지난주에 왜 이렇게 바꿨더라?"라고 묻는다. 스킬을 골라 `recall` 또는 `recent`와 `show`를 쓰는지 확인한다.
+- [ ] 기록과 현재 코드가 다른 상황(기록의 TODO가 이미 해결됨, 기록의 브랜치가 이미 머지됨)에서 에이전트가 Git과 파일로 확인하고 현재 상태를 따르며, 기록이 오래됐다고 알려 주는지 확인한다.
+- [ ] 응답 도중 예약 수집이 돈 세션을 `recent`로 볼 때, 요약이 "확인해 보겠습니다" 같은 중간 안내문이 아니라 세션 제목이나 첫 요청인지 확인한다.

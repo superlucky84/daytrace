@@ -418,4 +418,18 @@ it('keeps agent help and installed skills in step with setup, adoption and GitHu
   assert.match(skill, /setup --store personal\/memory --store-account personal --personal DIR/);
   assert.match(skill, /gh auth login as personal/);
   assert.match(skill, /adds other checkouts the session worked in/);
+  // Collection is automatic; reading is on demand and the current workspace wins.
+  const description = /^description: (.*)$/m.exec(skill)?.[1] ?? '';
+  assert.match(description, /only when the user asks about earlier work/);
+  assert.match(description, /저번에 하던 거 어디였지/);
+  assert.match(description, /Not for ordinary tasks/);
+  assert.ok(!/: /.test(description), 'plain YAML scalar');
+  assert.match(skill, /the current workspace wins/);
+  assert.match(skill, /Do not run Daytrace at task start/);
+  for (const body of [skill, text]) {
+    assert.ok(!body.includes('recent --pull'), 'no refresh ritual');
+    assert.ok(!/At task start, run|On startup use|At milestones/.test(body));
+  }
+  assert.match(text, /do not read Daytrace/);
+  assert.match(text, /current workspace wins/);
 });
