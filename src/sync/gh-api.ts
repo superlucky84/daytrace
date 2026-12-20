@@ -11,13 +11,23 @@ export class GhError extends Error {
   }
 }
 
-export const runGh: Transport = (args, input) => {
+function executeGh(args: string[], input?: string, token?: string) {
   const result = spawnSync('gh', args, {
     input,
     encoding: 'utf8',
     timeout: 60000,
     maxBuffer: 150 * 1024 ** 2,
-    env: { ...process.env, GH_PROMPT_DISABLED: '1' },
+    env: {
+      ...process.env,
+      GH_HOST: 'github.com',
+      GH_PROMPT_DISABLED: '1',
+      GH_DEBUG: '',
+      ...(args[0] === 'auth'
+        ? { GH_TOKEN: undefined, GITHUB_TOKEN: undefined }
+        : token
+          ? { GH_TOKEN: token }
+          : {}),
+    },
   });
   if (result.status !== 0) {
     const status = Number(/HTTP (\d{3})/.exec(result.stderr ?? '')?.[1] ?? 0);
@@ -27,7 +37,44 @@ export const runGh: Transport = (args, input) => {
     );
   }
   return result.stdout;
-};
+}
+
+export const runGh: Transport = executeGh;
+
+export function validateStore(repo?: string, account?: string) {
+  if (repo !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(repo))
+    throw new Error('Expected --store OWNER/REPO');
+  if (account !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9-]*$/.test(account))
+    throw new Error('Invalid --store-account');
+}
+
+// Resolve credentials lazily so a missing account goes through the sync outbox.
+function accountTransport(account: string): Transport {
+  let selected: Transport | undefined;
+  return (args, input) => {
+    if (!selected) {
+      const loginArgs = ['api', 'user', '--jq', '.login'];
+      let active = '';
+      try {
+        active = runGh(loginArgs).trim();
+      } catch {
+        /* no usable active account */
+      }
+      if (active.toLowerCase() === account.toLowerCase()) selected = runGh;
+      else {
+        let token: string;
+        try {
+          token = runGh(['auth', 'token', '--hostname', 'github.com', '--user', account]).trim();
+        } catch {
+          throw new Error('GitHub login unavailable for ' + account);
+        }
+        if (!token) throw new Error('No GitHub credential for ' + account);
+        selected = (a, body) => executeGh(a, body, token);
+      }
+    }
+    return selected(args, input);
+  };
+}
 
 interface Content {
   sha: string;
@@ -36,12 +83,22 @@ interface Content {
 }
 export class Remote {
   repo = '';
-  constructor(private gh: Transport = runGh) {}
+  private gh: Transport;
+  constructor(
+    transport?: Transport,
+    private fixed?: string,
+    private account?: string,
+  ) {
+    validateStore(fixed, account);
+    this.gh = transport ?? (account ? accountTransport(account) : runGh);
+  }
 
   connect(expected?: string, create = false) {
     const login = this.gh(['api', 'user', '--jq', '.login']).trim();
     if (!/^[a-zA-Z0-9-]+$/.test(login)) throw new Error('Invalid gh login');
-    this.repo = login + '/daytrace-store';
+    if (this.account && login.toLowerCase() !== this.account.toLowerCase())
+      throw new Error('Could not authenticate as ' + this.account);
+    this.repo = this.fixed ?? login + '/daytrace-store';
     if (expected && expected.toLowerCase() !== this.repo.toLowerCase())
       throw new Error('Account mismatch: expected ' + expected + ', active ' + this.repo);
     const check = () => JSON.parse(this.gh(['api', 'repos/' + this.repo]));
@@ -55,6 +112,8 @@ export class Remote {
           404,
           'HTTP 404: check access or use daytrace init --create-private to consent to creation',
         );
+      if (this.repo.split('/')[0]?.toLowerCase() !== login.toLowerCase())
+        throw new Error('Only the authenticated owner can create the configured store');
       this.gh(['repo', 'create', this.repo, '--private']);
       info = check();
     }

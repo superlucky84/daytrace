@@ -1,5 +1,6 @@
+import { installSkills, readPortable } from './skills/install.js';
 import { Remote } from './sync/gh-api.js';
-import { showTranscript, sync } from './sync/engine.js';
+import { showTranscript, sync, pullContext } from './sync/engine.js';
 import { defaultClaudeRoot } from './collectors/agents/claude.js';
 import { defaultCodexHome } from './collectors/agents/codex.js';
 import { defaultAntigravityRoots } from './collectors/agents/antigravity.js';
@@ -35,11 +36,18 @@ const PLANNED_COMMANDS: Record<string, string> = {
   checkpoint: 'Phase 5',
   brief: 'Phase 5',
   report: 'Phase 5',
-  skill: 'Phase 5',
   schedule: 'Phase 5',
 };
 
-const ALL_COMMANDS = ['scan', 'init', 'doctor', 'sync', ...Object.keys(PLANNED_COMMANDS)];
+const ALL_COMMANDS = [
+  'scan',
+  'init',
+  'doctor',
+  'sync',
+  'skill',
+  'bootstrap',
+  ...Object.keys(PLANNED_COMMANDS),
+];
 
 export function readPackageVersion(): string {
   let dir = path.dirname(fileURLToPath(import.meta.url));
@@ -76,7 +84,9 @@ export function formatHelp(version: string): string {
     '  scan [--root <dir>] [--profile personal|work] [--policy full|summary-only|local-only] [--gh-pr] [--no-agents]',
     '                      Incrementally scan Git repos, deleted branches, docatlas docs, and 3-agent logs',
     '',
-    '  init [--root <dir>] [--profile personal|work] [--policy full|summary-only|local-only] [--create-private]',
+    '  init [--store owner/repo] [--store-account login] [--root <dir>] [--profile personal|work] [--policy full|summary-only|local-only] [--create-private]',
+    '  bootstrap [--store owner/repo] [--store-account login] [--offline]  Install skills and pull context',
+    '  skill install [--publish]  Install global skills, optionally save templates to the private store',
     '  doctor              Check gh auth, store repo access, agent logs, and outbox',
     '  sync                Sync local events & catalog with <user>/daytrace-store',
     '  show <id> --transcript  Read a session or the latest session in a workstream',
@@ -89,7 +99,6 @@ export function formatHelp(version: string): string {
     '  checkpoint "<note>" Record explicit decision or handoff note (Phase 5)',
     '  brief               Summarize active workstreams & open items (Phase 5)',
     '  report              Generate standup / weekly / retro summary (Phase 5)',
-    '  skill install       Install global skills for Claude, Codex, and Antigravity (Phase 5)',
     '  schedule            Manage macOS launchd periodic one-shot runs (Phase 5)',
     '',
     'Global flags:',
@@ -272,12 +281,40 @@ function handleRemote(command: string, args: readonly string[], json: boolean, i
   const existing: Partial<DaytraceConfig> = fs.existsSync(paths.configPath)
     ? JSON.parse(fs.readFileSync(paths.configPath, 'utf8'))
     : {};
-  const remote = new Remote();
+  const configuring = command === 'init' || command === 'bootstrap';
+  const repoFlag = parseFlagValues(args, '--store');
+  const accountFlag = parseFlagValues(args, '--store-account');
+  if (repoFlag.error || accountFlag.error) throw new Error(repoFlag.error || accountFlag.error);
+  if (!configuring && (repoFlag.values.length || accountFlag.values.length))
+    throw new Error('Set the destination with init or bootstrap');
+  const portable = existing.store_repo ? {} : readPortable();
+  const fixed =
+    repoFlag.values[0] ??
+    (existing.fixed_store ? existing.store_repo : undefined) ??
+    (existing.store_repo ? undefined : (portable.store_repo ?? process.env.DAYTRACE_STORE));
+  const account = accountFlag.values[0] ?? existing.store_account ?? portable.store_account;
+  const expected = fixed ?? existing.store_repo;
+  if (existing.store_repo && fixed && existing.store_repo.toLowerCase() !== fixed.toLowerCase())
+    throw new Error(
+      'Store already bound to ' + existing.store_repo + '. Use a separate DAYTRACE_HOME for another store.',
+    );
+  const remote = new Remote(undefined, fixed, account);
   const print = (result: object) => {
     io.stdout(JSON.stringify({ ok: true, ...result }, null, json ? undefined : 2) + '\n');
     return 0;
   };
-  if (command === 'init') {
+  if (command === 'skill') {
+    if (args[0] !== 'install' || !expected)
+      throw new Error('Run daytrace init before daytrace skill install [--publish]');
+    const publish = args.includes('--publish');
+    if (publish) remote.connect(expected);
+    return print({
+      repo: expected,
+      installed: installSkills(expected, account, publish ? remote : undefined, publish),
+      publish,
+    });
+  }
+  if (configuring) {
     const roots = parseFlagValues(args, '--root');
     const profile = parseFlagValues(args, '--profile');
     const policy = parseFlagValues(args, '--policy');
@@ -289,7 +326,7 @@ function handleRemote(command: string, args: readonly string[], json: boolean, i
     if (mode !== undefined && mode !== 'full' && mode !== 'local-only' && mode !== 'summary-only')
       throw new Error('Invalid --policy');
     const rootsByPath = new Map(existing.workspaces?.map((w) => [w.path, w]));
-    const targets = roots.values.length ? roots.values : [process.cwd()];
+    const targets = roots.values.length || command === 'bootstrap' ? roots.values : [process.cwd()];
     for (const root of targets) {
       const dir = path.resolve(root);
       if (!fs.statSync(dir).isDirectory()) throw new Error('Invalid directory: ' + dir);
@@ -301,18 +338,52 @@ function handleRemote(command: string, args: readonly string[], json: boolean, i
       });
     }
     const machine_id = resolveOrCreateMachineId(paths);
-    const config = { ...existing, schema_version: 1, machine_id, workspaces: [...rootsByPath.values()] };
+    const config: DaytraceConfig = {
+      ...existing,
+      schema_version: 1,
+      machine_id,
+      store_repo: expected,
+      fixed_store: !!fixed,
+      store_account: account,
+      workspaces: [...rootsByPath.values()],
+    };
     fs.mkdirSync(paths.homeDir, { recursive: true });
     const save = () => {
       const temp = paths.configPath + '.' + process.pid;
       fs.writeFileSync(temp, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
       fs.renameSync(temp, paths.configPath);
     };
+    if (command === 'bootstrap' && args.includes('--offline')) {
+      if (!expected || args.includes('--create-private'))
+        throw new Error('Offline bootstrap requires a known store and cannot create it');
+      config.fixed_store = true;
+      save();
+      return print({ repo: expected, offline: true, installed: installSkills(expected, account) });
+    }
     save();
     try {
-      const info = remote.connect(existing.store_repo, args.includes('--create-private'));
+      const info = remote.connect(expected, args.includes('--create-private'));
       config.store_repo = info.repo;
       save();
+      if (command === 'bootstrap') {
+        const saved = remote.read('config/settings.json');
+        if (saved) {
+          const settings = JSON.parse(saved.data.toString());
+          if (settings.schema_version !== 1 || settings.store_repo !== info.repo)
+            throw new Error('Remote settings do not match the configured store');
+          // A downloaded file may never select an unrelated local credential.
+          if (!account && settings.store_account === info.login) config.store_account = info.login;
+        }
+        config.fixed_store = true;
+        save();
+        const installed = installSkills(info.repo, config.store_account, remote);
+        const store = new DaytraceStore(paths.dbPath);
+        try {
+          return print({ ...info, installed, pulled: pullContext(store, remote) });
+        } finally {
+          store.close();
+        }
+      }
       return print({ ...info, workspaces: config.workspaces });
     } catch (err) {
       throw new Error('Workspace saved locally. ' + (remote.repo || 'gh') + ': ' + String(err));
@@ -328,7 +399,7 @@ function handleRemote(command: string, args: readonly string[], json: boolean, i
       ].map((dir) => ({ path: dir, exists: fs.existsSync(dir) }));
       const diagnostics = { logs, outbox: store.listOutbox().length };
       try {
-        const info = remote.connect(existing.store_repo);
+        const info = remote.connect(expected);
         if (info.permissions?.push === false) throw new Error('No push permission');
         return print({ ...info, ...diagnostics });
       } catch (err) {
@@ -351,7 +422,7 @@ function handleRemote(command: string, args: readonly string[], json: boolean, i
           store,
           resolveOrCreateMachineId(paths),
           paths.transcriptCacheDir,
-          existing.store_repo,
+          expected,
           remote,
           new Date(),
           existing.workspaces,
@@ -362,7 +433,7 @@ function handleRemote(command: string, args: readonly string[], json: boolean, i
     if (!id) throw new Error('Usage: daytrace show <id> --transcript');
     return print({
       transcript: showTranscript(store, paths.transcriptCacheDir, id, () => {
-        remote.connect(existing.store_repo);
+        remote.connect(expected);
         return remote;
       }),
     });
@@ -407,7 +478,7 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     }
 
     if (
-      ['init', 'doctor', 'sync'].includes(firstPositional) ||
+      ['init', 'doctor', 'sync', 'skill', 'bootstrap'].includes(firstPositional) ||
       (firstPositional === 'show' && argv.includes('--transcript'))
     ) {
       return handleRemote(firstPositional, argv.slice(argv.indexOf(firstPositional) + 1), jsonMode, io);

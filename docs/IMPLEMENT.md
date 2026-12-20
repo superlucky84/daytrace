@@ -1,6 +1,6 @@
 # daytrace — 구현 계획
 
-- 상태: Phase 4 구현 완료 (리뷰 대기)
+- 상태: Phase 4.1 구현 및 모의 검증 완료 (클라우드 실연동 대기)
 - 갱신일: 2026-12-20
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -154,6 +154,18 @@ Files:
 - `test/cli.test.ts` (modified)
 - `test/sync.test.ts` (added)
 
+## Phase 4.1 — 고정 저장소와 클라우드 초기 설정
+
+- [x] 명시한 저장소와 인증 계정을 분리하고 기존 자동 발견 방식을 유지한다.
+- [x] `daytrace skill install`로 세 에이전트의 글로벌 스킬과 공통 설정을 배치한다. `--publish`를 지정한 경우에만 설정과 템플릿을 원격에 쓴다.
+- [x] `scripts/bootstrap.sh`로 CLI를 설치하고 `daytrace bootstrap`으로 설정과 최근 맥락을 복원한다. `--offline`으로 GitHub 연결 전에도 설정할 수 있다.
+- **검증**: 모의 gh로 계정 분리, 인증 실패, 대상 변경 방지, 재설치, 원격 템플릿 검증, 명시적 게시를 확인한다.
+- **실환경 확인**: 새 VM에는 신뢰하는 소스와 지속적인 설치 스크립트, GitHub 인증이 필요하다. 실제 로그 접근 가능 여부와 에이전트의 스킬 로딩을 각 환경에서 확인해야 한다.
+
+Files:
+- `README.md`, `docs/IMPLEMENT.md`, `src/cli.ts`, `src/core/paths.ts`, `src/core/types.ts`, `src/sync/engine.ts`, `src/sync/gh-api.ts`, `test/cli.test.ts` (modified)
+- `scripts/bootstrap.sh`, `src/skills/install.ts`, `test/bootstrap.test.ts` (added)
+
 ## Phase 5 — AI 다면 파이프라인, 사용자 명령 및 글로벌 스킬·스케줄러: planned
 
 Refs: RQ-04, RQ-10, RQ-11, RQ-12, DC-07, DC-09, M-06, M-11, M-14
@@ -163,7 +175,7 @@ Refs: RQ-04, RQ-10, RQ-11, RQ-12, DC-07, DC-09, M-06, M-11, M-14
   - [ ] AI 백엔드 추상화(로컬 3대장 CLI headless 호출 + `--fast` 비-AI 폴백 + 클라우드 에이전트 스킬 체크포인트 주입)를 구현한다.
   - [ ] 증분 세션 압축기, Workstream 클러스터러, 2단계 Recall(`FTS5 Top-K -> AI 재추론`, 현재 머신 로컬 경로 해석 포함)을 구현한다.
   - [ ] 사용자 명령(`recent`, `recall`, `show`, `capture`, `checkpoint`, `brief`, `report`)의 사람용 출력 및 `--json` 기계용 출력을 구현한다.
-  - [ ] Claude Code · Codex CLI · Antigravity용 `daytrace` 글로벌 스킬 템플릿과 `daytrace skill install` 명령을 구현한다.
+  - [x] Claude Code · Codex CLI · Antigravity용 `daytrace` 글로벌 스킬 템플릿과 `daytrace skill install` 명령을 구현한다.
   - [ ] macOS `launchd` 주기 One-shot 실행 등록/해제(`daytrace schedule install|uninstall`)를 구현한다.
 - **기준 검증**: Phase 1~4 전체 테스트 + 가짜 AI provider 기반 증분 요약·클러스터링·2단계 Recall(`O(1)` 입력 상한 검증)·브리핑/리포트·글로벌 스킬 설치 테스트 통과.
 - **종료 기준**: 모호한 자연어 질의로 저장소·브랜치(삭제 포함)·문서 경로·요약을 복원할 수 있으며, AI 장애 시에도 `--fast` FTS5 검색으로 정상 응답한다.
@@ -201,8 +213,8 @@ Refs: RQ-01, RQ-02, RQ-03, RQ-04, RQ-05, RQ-06, RQ-07, RQ-08, RQ-09, RQ-10, RQ-1
 
 이 프로젝트의 현재 인계는 이 블록 하나다. 이전 내용은 git 이력에 남는다.
 
-- **현재 상태 (2026-12-20)**: Phase 3 리뷰 H-1~H-3, M-1~M-3 반영 및 Phase 4 구현 완료.
-- **검증**: Node 24.19.0에서 `npm run check` 30/30 통과, `npm pack --dry-run` 확인. 합성 데이터와 모의 gh 전송기 및 CLI 실행 파일 사용. 실제 개인 저장소 생성 및 대화 전송은 수행하지 않았다.
+- **현재 상태 (2026-12-20)**: Phase 3 리뷰 H-1~H-3, M-1~M-3 반영 및 Phase 4.1 구현 완료.
+- **검증**: Node 24.19.0에서 `npm run check` 32/32 통과, `npm pack --dry-run` 확인. 합성 데이터와 모의 gh 전송기 및 CLI 실행 파일 사용. 실제 개인 저장소 생성 및 대화 전송은 수행하지 않았다.
 - **사용법**: `init --root <dir> --profile work`로 등록한다. 비공개 저장소 생성에 동의할 때만 `--create-private`을 추가한다. `doctor`, `scan`, `sync` 순으로 실행한다. `show <id> --transcript`는 세션 ID 또는 작업 ID의 가장 최근 세션을 조회한다.
-- **다음 단계**: Phase 4 리뷰 후 Phase 5 AI 파이프라인 및 사용자 명령 구현.
+- **다음 단계**: Phase 4 및 4.1 리뷰 후 Phase 5 AI 파이프라인 및 사용자 명령 구현.
 - **기준 커밋**: Phase 3 `bd23c53`, 리뷰 반영 `75a27a5`.

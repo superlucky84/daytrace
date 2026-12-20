@@ -94,7 +94,7 @@ esac
     JSON.parse(
       execFileSync(process.execPath, [path.resolve('bin/daytrace.js'), ...args, '--json'], {
         encoding: 'utf8',
-        env: { ...process.env, DAYTRACE_HOME: dir, PATH: dir + path.delimiter + process.env.PATH },
+        env: { HOME: dir, DAYTRACE_HOME: dir, PATH: dir + path.delimiter + process.env.PATH },
       }),
     );
   assert.equal(run('init', '--root', dir, '--profile', 'work').workspaces[0].profile, 'work');

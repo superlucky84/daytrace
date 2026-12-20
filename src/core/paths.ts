@@ -119,6 +119,8 @@ export function resolveOrCreateMachineId(
           schema_version: existing.schema_version ?? 1,
           machine_id: machineId,
           store_repo: existing.store_repo,
+          store_account: existing.store_account,
+          fixed_store: existing.fixed_store,
           workspaces: Array.isArray(existing.workspaces) ? existing.workspaces : [],
           ai_provider: existing.ai_provider,
         };

@@ -151,6 +151,8 @@ export interface DaytraceConfig {
   schema_version: number;
   machine_id: string;
   store_repo?: string;
+  store_account?: string;
+  fixed_store?: boolean;
   workspaces: WorkspaceRootConfig[];
   ai_provider?: AgentProvider;
 }

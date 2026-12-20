@@ -192,6 +192,8 @@ export function sync(
   };
   try {
     const pinned = store.db.prepare("SELECT value FROM meta WHERE key='sync_repo'").get()?.value;
+    if (typeof pinned === 'string' && expected && pinned.toLowerCase() !== expected.toLowerCase())
+      throw new Error('Local database bound to ' + pinned + '. Use a separate DAYTRACE_HOME.');
     remote.connect(expected ?? (typeof pinned === 'string' ? pinned : undefined));
     store.db.prepare("INSERT OR IGNORE INTO meta(key,value) VALUES ('sync_repo',?)").run(remote.repo);
     for (const [file, session] of archives) {
@@ -240,15 +242,7 @@ export function sync(
       })
     )
       writes++;
-    for (const other of machines) {
-      for (let i = 0; i < 3; i++) {
-        const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1))
-          .toISOString()
-          .slice(0, 7);
-        const file = 'events/' + other + '/' + month + '.jsonl';
-        if (!months.has(file)) pulled += store.upsertEvents(parseEvents(remote.read(file)?.data)).inserted;
-      }
-    }
+    pulled += pullMonths(store, remote, machines, now, new Set(months.keys()));
     done(
       catalog,
       remote.update(catalog, (old) => {
@@ -283,4 +277,36 @@ export function sync(
         '. Check gh auth and repository access, then rerun daytrace sync.',
     );
   }
+}
+
+function pullMonths(
+  store: DaytraceStore,
+  remote: Remote,
+  machines: Set<string>,
+  now: Date,
+  exclude: Set<string>,
+) {
+  let pulled = 0;
+  for (const other of machines) {
+    for (let i = 0; i < 3; i++) {
+      const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1))
+        .toISOString()
+        .slice(0, 7);
+      const file = 'events/' + other + '/' + month + '.jsonl';
+      if (!exclude.has(file)) pulled += store.upsertEvents(parseEvents(remote.read(file)?.data)).inserted;
+    }
+  }
+  return pulled;
+}
+
+// Bootstrap never sends existing local events or archives to a new environment.
+export function pullContext(store: DaytraceStore, remote: Remote) {
+  const raw = remote.read('workstreams.json');
+  if (raw) {
+    const catalog = JSON.parse(raw.data.toString()) as WorkstreamCatalog;
+    if (catalog.schema_version !== 1 || !Array.isArray(catalog.workstreams))
+      throw new Error('Unsupported remote catalog');
+    for (const w of catalog.workstreams) store.upsertWorkstream(w);
+  }
+  return pullMonths(store, remote, new Set(remote.machines()), new Date(), new Set());
 }
