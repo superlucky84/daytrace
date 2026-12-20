@@ -67,7 +67,13 @@ function stricter(a: SyncPolicy = 'full', b: SyncPolicy = 'full'): SyncPolicy {
   return a === 'full' && b === 'full' ? 'full' : 'summary-only';
 }
 
-function plan(store: DaytraceStore, machine: string, roots: WorkspaceRootConfig[]) {
+function plan(
+  store: DaytraceStore,
+  machine: string,
+  roots: WorkspaceRootConfig[],
+  scope?: ReadonlySet<string>,
+  skipAgents = false,
+) {
   if (!/^[\w-][\w.-]*$/.test(machine)) throw new Error('Invalid machine ID');
   const policies = new Map(store.listRepoPolicies().map((r) => [r.repo_id, r.policy]));
   // A newly restricted root takes effect even before the next scan.
@@ -91,6 +97,8 @@ function plan(store: DaytraceStore, machine: string, roots: WorkspaceRootConfig[
   const months = new Map<string, DaytraceEvent[]>();
   const archives = new Map<string, SessionRef>();
   for (const e of events) {
+    if (scope && !scope.has(e.repo_id)) continue;
+    if (skipAgents && e.kind === 'agent_session') continue;
     const policy = stricter(
       restrictions.get(key(e.refs)),
       stricter(policies.get(e.repo_id), e.refs.sync_policy),
@@ -110,7 +118,7 @@ function plan(store: DaytraceStore, machine: string, roots: WorkspaceRootConfig[
               ...e,
               summary: e.summary.slice(0, 240),
               tags: [],
-              refs: { provider, session_id, sync_policy: policy },
+              refs: { provider, session_id, workstream_id: e.refs.workstream_id, sync_policy: policy },
             },
       ),
     );
@@ -119,6 +127,8 @@ function plan(store: DaytraceStore, machine: string, roots: WorkspaceRootConfig[
 
   const workstreams = store.listWorkstreams(-1).flatMap((w) => {
     const repos = [...w.repos, ...w.docs.map((d) => d.repo_id), ...w.branches.map((b) => b.repo_id)];
+    if (skipAgents && w.sessions.length) return [];
+    if (scope && (!repos.length || repos.some((id) => !scope.has(id)))) return [];
     let policy: SyncPolicy = 'full';
     for (const repo of repos) policy = stricter(policy, policies.get(repo));
     for (const s of w.sessions) policy = stricter(policy, restrictions.get(key(s)));
@@ -131,6 +141,7 @@ function plan(store: DaytraceStore, machine: string, roots: WorkspaceRootConfig[
               ...w,
               summary: w.summary.slice(0, 240),
               open_items: [],
+              decisions: undefined,
               docs: [],
               tags: [],
               sessions: w.sessions.map(({ provider, session_id, last_seen_at }) => ({
@@ -153,8 +164,10 @@ export function sync(
   remote = new Remote(),
   now = new Date(),
   roots: WorkspaceRootConfig[] = [],
+  scope?: ReadonlySet<string>,
+  skipAgents = false,
 ) {
-  const { months, archives, workstreams } = plan(store, machine, roots);
+  const { months, archives, workstreams } = plan(store, machine, roots, scope, skipAgents);
   const catalog = 'workstreams.json';
   const pending = new Map<string, OutboxItem['kind']>();
   for (const file of months.keys()) pending.set(file, 'event');
@@ -165,7 +178,7 @@ export function sync(
   const outbox = new ArchiveOutbox(store, cache);
   const prior = new Map(store.listOutbox().map((i) => [i.id, i]));
   for (const id of prior.keys()) {
-    if (id.startsWith(prefix) && !pending.has(id.slice(prefix.length))) {
+    if (!scope && id.startsWith(prefix) && !pending.has(id.slice(prefix.length))) {
       if (prior.get(id)?.kind === 'transcript') outbox.remove(id);
       store.removeOutbox(id);
     }

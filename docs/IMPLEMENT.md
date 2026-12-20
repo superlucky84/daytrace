@@ -1,6 +1,6 @@
 # daytrace — 구현 계획
 
-- 상태: Phase 4.1 구현 및 모의 검증 완료 (클라우드 실연동 대기)
+- 상태: Phase 5 구현 및 자동 검증 완료 (리뷰 대기)
 - 갱신일: 2026-12-20
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -166,19 +166,45 @@ Files:
 - `README.md`, `docs/IMPLEMENT.md`, `src/cli.ts`, `src/core/paths.ts`, `src/core/types.ts`, `src/sync/engine.ts`, `src/sync/gh-api.ts`, `test/cli.test.ts` (modified)
 - `scripts/bootstrap.sh`, `src/skills/install.ts`, `test/bootstrap.test.ts` (added)
 
-## Phase 5 — AI 다면 파이프라인, 사용자 명령 및 글로벌 스킬·스케줄러: planned
+## Phase 5 — AI 다면 파이프라인, 사용자 명령 및 글로벌 스킬·스케줄러: done
 
 Refs: RQ-04, RQ-10, RQ-11, RQ-12, DC-07, DC-09, M-06, M-11, M-14
 
 - **진입 조건**: Phase 4 종료 (`DC-09` AI 실행 백엔드 확정 완료).
 - **구현 체크리스트**:
-  - [ ] AI 백엔드 추상화(로컬 3대장 CLI headless 호출 + `--fast` 비-AI 폴백 + 클라우드 에이전트 스킬 체크포인트 주입)를 구현한다.
-  - [ ] 증분 세션 압축기, Workstream 클러스터러, 2단계 Recall(`FTS5 Top-K -> AI 재추론`, 현재 머신 로컬 경로 해석 포함)을 구현한다.
-  - [ ] 사용자 명령(`recent`, `recall`, `show`, `capture`, `checkpoint`, `brief`, `report`)의 사람용 출력 및 `--json` 기계용 출력을 구현한다.
+  - [x] AI 백엔드 추상화(로컬 3대장 CLI headless 호출 + `--fast` 비-AI 폴백 + 클라우드 에이전트 스킬 체크포인트 주입)를 구현한다.
+  - [x] 증분 세션 압축기, Workstream 클러스터러, 2단계 Recall(`FTS5 Top-K -> AI 재추론`, 현재 머신 로컬 경로 해석 포함)을 구현한다.
+  - [x] 사용자 명령(`recent`, `recall`, `show`, `capture`, `checkpoint`, `brief`, `report`)의 사람용 출력 및 `--json` 기계용 출력을 구현한다.
   - [x] Claude Code · Codex CLI · Antigravity용 `daytrace` 글로벌 스킬 템플릿과 `daytrace skill install` 명령을 구현한다.
-  - [ ] macOS `launchd` 주기 One-shot 실행 등록/해제(`daytrace schedule install|uninstall`)를 구현한다.
+  - [x] macOS `launchd` 주기 One-shot 실행 등록/해제(`daytrace schedule install|uninstall`)를 구현한다.
 - **기준 검증**: Phase 1~4 전체 테스트 + 가짜 AI provider 기반 증분 요약·클러스터링·2단계 Recall(`O(1)` 입력 상한 검증)·브리핑/리포트·글로벌 스킬 설치 테스트 통과.
 - **종료 기준**: 모호한 자연어 질의로 저장소·브랜치(삭제 포함)·문서 경로·요약을 복원할 수 있으며, AI 장애 시에도 `--fast` FTS5 검색으로 정상 응답한다.
+
+- **검증 결과**: Node 24.19.0, `npm run check` 41/41 통과. 합성 저장소와 모의 AI CLI·gh·launchctl 사용. `npm pack --dry-run` 59개 파일. 현재 Linux VM에 오프라인 설치 후 세 스킬과 recent 및 recall의 JSON 출력을 확인했다.
+- **동작 범위**: AI는 명시적으로 설정한 로컬 CLI를 사용한다. 최근 7일 활성 작업, 상위 12개 검색 후보, 입력 16,000자 상한, 5분 유휴 또는 명시적 capture 시 최대 8건 요약, macOS 10분 주기다. 클라우드는 에이전트가 스킬에 따라 checkpoint와 capture를 호출한다.
+
+Files:
+- `docs/IMPLEMENT.md` (modified)
+- `README.md` (modified)
+- `src/ai/commands.ts` (added)
+- `src/ai/pipeline.ts` (added)
+- `src/ai/provider.ts` (added)
+- `src/cli.ts` (modified)
+- `src/collectors/agents/claude.ts` (modified)
+- `src/collectors/agents/codex.ts` (modified)
+- `src/collectors/agents/distiller.ts` (modified)
+- `src/collectors/agents/index.ts` (modified)
+- `src/collectors/git.ts` (modified)
+- `src/core/merge.ts` (modified)
+- `src/core/types.ts` (modified)
+- `src/skills/install.ts` (modified)
+- `src/skills/schedule.ts` (added)
+- `src/store/db.ts` (modified)
+- `src/sync/engine.ts` (modified)
+- `test/bootstrap.test.ts` (modified)
+- `test/cli.test.ts` (modified)
+- `test/phase5.test.ts` (added)
+- `test/sync.test.ts` (modified)
 
 ## Phase 6 — Test Hardening (성능 · 경계 · 보안 · 장애 복원력 강화): planned
 
@@ -213,8 +239,7 @@ Refs: RQ-01, RQ-02, RQ-03, RQ-04, RQ-05, RQ-06, RQ-07, RQ-08, RQ-09, RQ-10, RQ-1
 
 이 프로젝트의 현재 인계는 이 블록 하나다. 이전 내용은 git 이력에 남는다.
 
-- **현재 상태 (2026-12-20)**: Phase 3 리뷰 H-1~H-3, M-1~M-3 반영 및 Phase 4.1 구현 완료.
-- **검증**: Node 24.19.0에서 `npm run check` 32/32 통과, `npm pack --dry-run` 확인. 합성 데이터와 모의 gh 전송기 및 CLI 실행 파일 사용. 실제 개인 저장소 생성 및 대화 전송은 수행하지 않았다.
-- **사용법**: `init --root <dir> --profile work`로 등록한다. 비공개 저장소 생성에 동의할 때만 `--create-private`을 추가한다. `doctor`, `scan`, `sync` 순으로 실행한다. `show <id> --transcript`는 세션 ID 또는 작업 ID의 가장 최근 세션을 조회한다.
-- **다음 단계**: Phase 4 및 4.1 리뷰 후 Phase 5 AI 파이프라인 및 사용자 명령 구현.
-- **기준 커밋**: Phase 3 `bd23c53`, 리뷰 반영 `75a27a5`.
+- **현재 상태 (2026-12-20)**: Phase 5 CLI, AI 파이프라인, 글로벌 스킬과 launchd 등록·해제 구현 완료.
+- **검증**: 41개 자동 테스트 통과. 실제 macOS 주기 실행, 외부 모델 CLI별 인증과 응답 형식, 세션 종료 전 스킬 실행은 실환경 검증이 필요하다.
+- **다음 단계**: Phase 5 리뷰 후 Phase 6 성능·장애 복원력 검증.
+- **기준 커밋**: Phase 4.1 `606f8d3`.

@@ -90,6 +90,7 @@ export interface Workstream {
   status: WorkstreamStatus;
   summary: string;
   open_items: string[];
+  decisions?: string[];
   tags: string[];
   repos: string[];
   branches: BranchRecord[];

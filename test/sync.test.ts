@@ -196,3 +196,21 @@ it('honors a newly restricted parent workspace before rescanning', (t) => {
   sync(store, 'cloud', cache, repo, remote, now, [{ path: '/work', profile: 'work', policy: 'local-only' }]);
   assert.equal(files.size, 0);
 });
+
+it('scoped capture excludes unrelated events, catalogs and archives', (t) => {
+  const { remote, files } = fake();
+  const { store, cache, add } = fixture(t);
+  add('selected', 'full');
+  add('outside', 'full');
+  sync(store, 'cloud', cache, repo, remote, now, [], new Set(['selected']));
+  assert.ok(files.has('transcripts/codex-selected.json.gz'));
+  assert.doesNotMatch([...files].join(''), /outside/);
+});
+
+it('capture --no-agents does not upload existing session records', (t) => {
+  const { remote, files } = fake();
+  const { store, cache, add } = fixture(t);
+  add('selected', 'full');
+  sync(store, 'cloud', cache, repo, remote, now, [], new Set(['selected']), true);
+  assert.equal(files.size, 0);
+});

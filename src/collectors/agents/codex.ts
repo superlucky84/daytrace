@@ -93,6 +93,7 @@ export async function parseCodexLogFile(
     typeof prevCursor?.meta_json.session_id === 'string'
       ? prevCursor.meta_json.session_id
       : inferCodexSessionIdFromFilename(filePath);
+  let branch=typeof prevCursor?.meta_json.branch==='string'?prevCursor.meta_json.branch:undefined;
   let cwd =
     typeof prevCursor?.meta_json.cwd === 'string' ? prevCursor.meta_json.cwd : undefined;
   let startedAt =
@@ -123,6 +124,8 @@ export async function parseCodexLogFile(
 
     if (payload.type === 'user_message' || payload.type === 'task_started') pendingReply = undefined;
     if (rec.type === 'session_meta') {
+      const git=payload.git as {branch?:unknown}|undefined;
+      if(typeof git?.branch==='string' && git.branch.trim())branch=git.branch.trim();
       if (typeof payload.id === 'string' && payload.id.trim()) sessionId = payload.id.trim();
       if (typeof payload.cwd === 'string' && payload.cwd.trim()) cwd = payload.cwd.trim();
       if (typeof payload.timestamp === 'string' && !startedAt) startedAt = payload.timestamp;
@@ -181,6 +184,7 @@ export async function parseCodexLogFile(
     provider: 'codex',
     session_id: sessionId,
     cwd,
+    branch,
     started_at: startedAt,
     first_user_prompt: firstUserPrompt,
   };
@@ -200,6 +204,7 @@ export async function parseCodexLogFile(
       provider: 'codex',
       session_id: sessionId,
       cwd,
+      branch,
       started_at: startedAt,
       updated_at: lastTs ?? new Date(streamRes.nextCursor.mtime_ms).toISOString(),
       touched_files: [...touchedFiles],

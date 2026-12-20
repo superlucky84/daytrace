@@ -50,6 +50,8 @@ esac
   for (const file of installed) {
     const body = fs.readFileSync(file, 'utf8');
     assert.match(body, /personal\/memory/);
+    for (const command of ['recent', 'recall', 'checkpoint', 'capture'])
+      assert.ok(body.includes('daytrace ' + command));
     assert.doesNotMatch(body, /scoped|untrusted/);
   }
   assert.deepEqual(run(['bootstrap']).installed, installed);

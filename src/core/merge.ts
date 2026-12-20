@@ -138,6 +138,7 @@ export function mergeWorkstream(a: Workstream, b: Workstream): Workstream {
     title: newer.title || older.title,
     status: newer.status,
     summary: newer.summary || older.summary,
+    ...(a.decisions || b.decisions ? {decisions:uniqueSorted([...(a.decisions??[]),...(b.decisions??[])])}:{}),
     open_items: uniqueSorted([...a.open_items, ...b.open_items]),
     tags: uniqueSorted([...a.tags, ...b.tags]),
     repos: uniqueSorted([...a.repos, ...b.repos]),

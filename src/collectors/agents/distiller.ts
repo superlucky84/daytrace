@@ -33,6 +33,7 @@ export interface DistilledTranscript {
 }
 
 export interface ParsedSessionDelta {
+  branch?: string;
   provider: AgentProvider;
   session_id: string;
   cwd?: string;
@@ -86,7 +87,7 @@ export function mergeDistilledTranscript(
     session_id: delta.session_id,
     cwd: delta.cwd ?? existing?.cwd,
     repo_id: extra.repo_id ?? existing?.repo_id,
-    branch: extra.branch ?? existing?.branch,
+    branch: extra.branch ?? delta.branch ?? existing?.branch,
     wmux_tower: extra.wmux_tower ?? existing?.wmux_tower,
     started_at: existing?.started_at ?? delta.started_at ?? delta.updated_at,
     updated_at: delta.updated_at,

@@ -35,14 +35,7 @@ describe('cli', () => {
     assert.ok(help.stdout.includes('recall'));
   });
 
-  it('returns structured exit codes for planned vs unknown commands', async () => {
-    const planned = await captureCli(['recall', '결제', '--json']);
-    assert.equal(planned.code, 2);
-    const parsed = JSON.parse(planned.stdout) as { ok: boolean; error: string; command: string };
-    assert.equal(parsed.ok, false);
-    assert.equal(parsed.error, 'not_implemented');
-    assert.equal(parsed.command, 'recall');
-
+  it('returns structured errors for unknown commands and invalid arguments', async () => {
     const unknown = await captureCli(['not-a-real-cmd']);
     assert.equal(unknown.code, 1);
     assert.ok(unknown.stderr.includes('unknown command'));

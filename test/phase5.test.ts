@@ -1,0 +1,256 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { it, type TestContext } from 'node:test';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { DaytraceStore, writeDistilledTranscriptGz, type Workstream } from '../src/index.js';
+import { query } from '../src/ai/commands.js';
+import { MAX_PROMPT, provider, TOP_K } from '../src/ai/provider.js';
+import { cluster, DAY, queueSummary, recall, summarize } from '../src/ai/pipeline.js';
+import { plist, manageLaunchAgent } from '../src/skills/schedule.js';
+
+function fixture(t: TestContext) {
+  const store = new DaytraceStore();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-p5-'));
+  t.after(() => {
+    store.close();
+    fs.rmSync(dir, { recursive: true });
+  });
+  const now = Date.now();
+  const add = (id: string, extra: Partial<Workstream> = {}) => {
+    store.setRepoPolicy({ repo_id: id, profile: 'personal', policy: 'full', updated_at: now });
+    store.setMachinePath({ repo_id: id, machine_id: 'm', local_path: '/local/' + id, updated_at: now });
+    return store.upsertWorkstream({
+      title: '결제 ' + id,
+      workstream_id: id,
+      summary: '결제 재시도',
+      tags: ['payment'],
+      repos: [id],
+      status: 'active',
+      last_activity_at: now,
+      branches: [],
+      docs: [],
+      sessions: [],
+      open_items: ['검증'],
+      ...extra,
+    });
+  };
+  return { dir, store, now, add };
+}
+
+it('summarizes one idle archive revision once and retries failed AI', (t) => {
+  const { dir, store, now, add } = fixture(t);
+  const s = { session_id: 's', provider: 'codex' as const };
+  const { relRef } = writeDistilledTranscriptGz(dir, {
+    ...s,
+    schema_version: 1,
+    touched_files: [],
+    updated_at: new Date(now).toISOString(),
+    turns: [{ role: 'user', text: 'hello' }],
+  });
+  add('r', { sessions: [{ ...s, transcript_ref: relRef }] });
+  queueSummary(store, 'r', relRef, now);
+  let calls = 0;
+  const ai = (prompt: string) => {
+    calls++;
+    assert.match(prompt, /hello/);
+    return JSON.stringify({
+      summary: '승인 로직',
+      decisions: ['재시도'],
+      open_items: ['수정'],
+      tags: ['api'],
+    });
+  };
+  assert.equal(summarize(store, dir, ai, false, now).summarized, 0);
+  assert.equal(
+    summarize(
+      store,
+      dir,
+      () => {
+        throw Error('offline');
+      },
+      true,
+    ).failed,
+    1,
+  );
+  assert.equal(summarize(store, dir, ai, false, now + DAY).summarized, 1);
+  assert.equal(summarize(store, dir, ai, true).summarized, 0);
+  assert.equal(calls, 1);
+  assert.equal(store.getWorkstream('r')?.summary, '승인 로직');
+  assert.deepEqual(store.getWorkstream('r')?.decisions, ['재시도']);
+  queueSummary(store, 'r', relRef, now + 1);
+  assert.equal(summarize(store, dir, ai, true).summarized, 1);
+  assert.equal(calls, 2);
+});
+
+it('selects active work across repos and limits recall to bounded local candidates', (t) => {
+  const { add, store, now } = fixture(t);
+  add('old', { last_activity_at: now - 9 * DAY });
+  add('orders');
+  add('payments');
+  assert.equal(cluster(store, () => '{"index":1}', 'orders', 'billing', now)?.workstream_id, 'payments');
+  assert.equal(cluster(store, undefined, 'old', 'billing', now), undefined);
+  for (let i = 0; i < 25; i++) add('api' + i, { summary: '결제 ' + 'x'.repeat(5000) });
+  const fast = recall(store, '결제');
+  assert.equal(fast.matches.length, TOP_K);
+  let prompt = '';
+  const ranked = recall(store, '결제', (input) => {
+    prompt = input;
+    return '{"index":1}';
+  });
+  assert.ok(prompt.length <= MAX_PROMPT && prompt.length > 1);
+  assert.equal(ranked.mode, 'ai');
+  assert.equal(ranked.matches[0]?.workstream_id, fast.matches[1]?.workstream_id);
+  assert.deepEqual(
+    recall(store, '결제', () => 'invalid'),
+    fast,
+  );
+  assert.deepEqual(
+    recall(store, '결제', () => {
+      throw Error();
+    }),
+    fast,
+  );
+  assert.equal(provider('codex', 'cloud', false), undefined);
+  assert.equal(provider('claude', 'local', true), undefined);
+});
+
+it('renders paths, deleted branches and grouped reports without forwarding private material', (t) => {
+  const { add, store, now } = fixture(t);
+  add('payment', {
+    status: 'merged',
+    branches: [{ name: 'fix', repo_id: 'payment', state: 'merged_deleted', last_seen_at: now }],
+    docs: [{ repo_id: 'payment', kind: 'shared', rel_path: 'docs/order.md' }],
+  });
+  add('private', { summary: 'sensitive' });
+  store.setRepoPolicy({ repo_id: 'private', policy: 'local-only', profile: 'work', updated_at: now });
+  const find = query(store, 'm', 'local', 'recall', ['저번에 결제 쪽 손대던 문서']);
+  assert.match(find.human, /merged_deleted/);
+  assert.match(find.human, /\/local\/payment\/docs\/order.md/);
+  for (const format of ['retro', 'weekly', 'standup']) {
+    let input = '';
+    const report = query(store, 'm', 'local', 'report', ['--format', format, '--since', '7d'], (p) => {
+      input = p;
+      return '{"overview":"이번 주"}';
+    });
+    assert.doesNotMatch(input, /sensitive/);
+    assert.match(report.human, /이번 주/);
+    assert.match(report.human, /payment/);
+  }
+  assert.doesNotMatch(query(store, 'm', 'local', 'brief', []).human, /payment/);
+  assert.match(query(store, 'm', 'local', 'recent', ['--repo', 'private']).human, /sensitive/);
+});
+
+it('runs capture, cloud checkpoint, offline recall, timeline and failed sync via CLI', (t) => {
+  const { dir } = fixture(t);
+  const repo = path.join(dir, 'repo');
+  fs.mkdirSync(repo);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
+  git('init', '-b', 'main');
+  git(
+    '-c',
+    'user.email=test@example.org',
+    '-c',
+    'user.name=test',
+    'commit',
+    '--allow-empty',
+    '-m',
+    '결제 시작',
+  );
+  git('remote', 'add', 'origin', 'https://github.com/acme/payment.git');
+  fs.writeFileSync(
+    path.join(dir, 'gh'),
+    `#!/bin/sh
+case "$2" in
+user) echo demo ;;
+repos/demo/daytrace-store) echo '{"private":true}' ;;
+*) if [ "$4" = PUT ]; then cat >/dev/null; echo '{}'; else echo 'HTTP 404' >&2; exit 1; fi ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  const cli = path.resolve('bin/daytrace.js');
+  function run(args: string[], status = 0) {
+    const res = spawnSync(process.execPath, [cli, ...args, '--json'], {
+      encoding: 'utf8',
+      cwd: repo,
+      env: {
+        HOME: dir,
+        PATH: dir + ':' + process.env.PATH,
+        DAYTRACE_ENV: 'cloud',
+        DAYTRACE_HOME: path.join(dir, 'data'),
+      },
+    });
+    assert.equal(res.status, status, res.stdout + res.stderr);
+    return JSON.parse(res.stdout);
+  }
+  run(['init', '--root', repo, '--ai-provider', 'codex']);
+  assert.ok(run(['capture', '--fast']).sync.writes > 0);
+  assert.equal(run(['recent', '--fast']).results.length, 1);
+  const checkpoint = run(['checkpoint', '재시도 결정 PASSWORD=shouldnotappear']);
+  assert.doesNotMatch(JSON.stringify(checkpoint), /shouldnotappear/);
+  const id = checkpoint.workstream_id;
+  assert.equal(run(['recall', '재시도', '--fast']).results[0].workstream_id, id);
+  assert.ok(run(['show', id]).events.some((e: { kind: string }) => e.kind === 'checkpoint'));
+  assert.equal(run(['report', '--format', 'weekly']).groups.length, 1);
+  assert.equal(run(['brief']).groups.length, 1);
+  fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/sh\nexit 1\n');
+  assert.match(run(['capture'], 1).message, /outbox=/);
+  assert.equal(run(['recent']).results[0].workstream_id, id);
+  assert.ok(run(['doctor'], 1).outbox > 0);
+});
+
+it('builds a one-shot launch agent with escaped arguments', () => {
+  const xml = plist('/x & y/node', '/bin/cli.js', '/a<b', '/bin');
+  assert.match(xml, /x &amp; y/);
+  assert.match(xml, /a&lt;b/);
+  assert.match(xml, /StartInterval.*600/);
+  assert.match(xml, /capture/);
+  assert.doesNotMatch(xml, /KeepAlive|GH_TOKEN/);
+});
+
+it('runs each configured headless adapter with bounded stdin and no GitHub token', (t) => {
+  const { dir } = fixture(t);
+  for (const bin of ['codex', 'claude', 'agy']) {
+    fs.writeFileSync(
+      path.join(dir, bin),
+      `#!/bin/sh
+test -z "$GH_TOKEN" && test -z "$GITHUB_TOKEN" || exit 2
+grep -q 'hello' || exit 3
+echo '{"index":0}'
+`,
+      { mode: 0o700 },
+    );
+  }
+  const code = `
+    import {provider} from './dist/ai/provider.js';
+    for(const name of ['claude','codex','antigravity']) {
+      const ai=provider(name,'local',false);
+      if(JSON.parse(ai('hello')).index!==0)process.exit(1);
+    }`;
+  execFileSync(process.execPath, ['--input-type=module', '-e', code], {
+    env: { PATH: dir + ':' + process.env.PATH, HOME: dir, GH_TOKEN: 'fake', GITHUB_TOKEN: 'fake' },
+  });
+});
+
+it('registers, replaces and removes launchd jobs without a resident daemon', (t) => {
+  const { dir } = fixture(t);
+  const calls: string[] = [];
+  let active = false;
+  const fake = (...args: string[]) => {
+    calls.push(args.join(' '));
+    if (args[0] === 'bootstrap') active = true;
+    if (args[0] === 'bootout') active = false;
+    return { status: args[0] === 'print' && !active ? 1 : 0, stderr: '' };
+  };
+  assert.throws(() => manageLaunchAgent('install', false, dir, 501, fake), /Register/);
+  const { file } = manageLaunchAgent('install', true, dir, 501, fake);
+  assert.ok(fs.existsSync(file) && active);
+  manageLaunchAgent('install', true, dir, 501, fake);
+  assert.ok(active);
+  manageLaunchAgent('uninstall', true, dir, 501, fake);
+  assert.equal(active, false);
+  assert.ok(!fs.existsSync(file));
+  assert.equal(calls.filter((c) => c === 'bootout gui/501/io.daytrace.capture').length, 2);
+});

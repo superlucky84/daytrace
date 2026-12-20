@@ -43,3 +43,33 @@ The script builds and installs the CLI in `~/.local` by default. If the CLI is a
 Use `daytrace skill install --publish` to explicitly publish the portable settings and bundled templates. No workspace paths or machine IDs are published by that command. Remote skill contents must match the bundled templates. Modified remote instructions are ignored. A preexisting unmanaged local skill is preserved.
 
 Settings are resolved from setup arguments, machine config, the skill installer’s `~/.config/daytrace/settings.json` (or XDG config directory), then `DAYTRACE_STORE`. Without a destination, legacy login discovery applies. To isolate another destination use a separate `DAYTRACE_HOME` and specify the store and account. A global skill is guidance for supported agents. It cannot guarantee an exit hook or access to native session files.
+
+## Recall and checkpoint work
+
+```sh
+daytrace recent --days 7 --pull
+daytrace recall "저번에 결제 재시도 손대던 거 어디였지?" --fast
+daytrace show WORKSTREAM_ID
+daytrace scan --root . --no-agents
+daytrace checkpoint "Retry only transient payment failures"
+daytrace capture --root .
+daytrace brief
+daytrace report --since 7d --format standup --json
+```
+
+- `recent` accepts `--repo REPO_ID`. Both `recent` and `recall` refresh the catalog and three months of events on a configured cloud machine. Use `--pull` for an explicit refresh or `--fast` for local search. If refresh fails, output includes a warning and cached results.
+- `checkpoint` records a redacted note locally. It uses the closest scanned repository containing the current directory. Use `--repo REPO_ID` and optionally `--branch NAME` to select another target. Run capture before a temporary VM is discarded.
+- `capture` scans configured roots (the working directory when unconfigured), processes summaries and syncs the selected repositories. It can publish existing data for those repositories. `capture --no-agents` also excludes existing agent events, archives and workstreams linked to sessions from this upload. Standalone `sync` applies the full store's policies. A failed upload leaves pending writes on the current disk.
+- `brief` lists active work. `report` accepts `standup`, `weekly` and `retro`. Reports use the last activity time of each workstream. Append `--json` for structured output.
+
+### Local AI
+
+To opt in, run `daytrace init --root . --ai-provider codex` with your desired profile. Other choices are `claude`, `antigravity` and `none`. Install and authenticate the corresponding CLI first. Adapters use `codex exec`, `claude -p` or `agy -p` with stdin. Check compatibility with the installed version. The provider may send data to its service. Only opt in where permitted.
+
+Only workstreams with known full policies are eligible for AI. A scan queues changed distilled sessions until five minutes of inactivity. Manual capture processes pending sessions immediately. Each run attempts up to eight summaries and twelve model calls. Inputs are capped at 16,000 characters. Recall ranks at most twelve local FTS candidates. Provider errors leave local results available. Use `--fast` to skip AI. Cloud mode uses the agent's explicit checkpoint and local search. Use `DAYTRACE_ENV=cloud` if the VM is not detected automatically.
+
+### Automatic collection
+
+After configuring the permitted workspace roots, use `daytrace schedule install` in a macOS login session to run a one-shot capture every ten minutes. Use `daytrace schedule uninstall` to remove it. The job relies on the user's GitHub CLI credentials and executable paths. It does not store authentication tokens in the plist.
+
+Run `daytrace skill install` after upgrading an older installation. The skills request context on startup and a checkpoint plus capture before handoff. Cloud setup must still make the CLI and skills available to each VM. An agent may not run the skill before abrupt termination.

@@ -1,3 +1,5 @@
+import { cluster, queueSummary } from '../../ai/pipeline.js';
+import type { Model } from '../../ai/provider.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,11 +27,7 @@ import {
   parseClaudeLogFile,
   type ParseAgentFileResult,
 } from './claude.js';
-import {
-  defaultCodexHome,
-  discoverCodexLogFiles,
-  parseCodexLogFile,
-} from './codex.js';
+import { defaultCodexHome, discoverCodexLogFiles, parseCodexLogFile } from './codex.js';
 import {
   mergeDistilledTranscript,
   readDistilledTranscriptGz,
@@ -46,6 +44,8 @@ export interface ScanAgentLogsOptions {
   codexHome?: string;
   antigravityRoots?: readonly string[];
   wmuxDbPath?: string;
+  model?: Model;
+  allowedRepos?: Set<string>;
   nowMs?: number;
 }
 
@@ -141,7 +141,12 @@ function workstreamIdForSession(repoId: string, sessionId: string, existingWsId?
     .update(`${repoId}\0session\0${sessionId}`)
     .digest('hex')
     .slice(0, 12);
-  const slug = repoId.split('/').pop()?.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'session';
+  const slug =
+    repoId
+      .split('/')
+      .pop()
+      ?.toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-') || 'session';
   return `ws-${slug}-${hash}`;
 }
 
@@ -156,9 +161,7 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
 
   const claudeFiles = discoverClaudeLogFiles(options.claudeRoot ?? defaultClaudeRoot());
   const codexFiles = discoverCodexLogFiles(options.codexHome ?? defaultCodexHome());
-  const agFiles = discoverAntigravityLogFiles(
-    options.antigravityRoots ?? defaultAntigravityRoots(),
-  );
+  const agFiles = discoverAntigravityLogFiles(options.antigravityRoots ?? defaultAntigravityRoots());
 
   const allTargets: Array<{
     provider: AgentProvider;
@@ -176,7 +179,6 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
 
   const machinePaths = store.listMachinePaths(machineId);
   const wmuxMap = loadWmuxEnrichmentMap(options.wmuxDbPath ?? defaultWmuxDbPath());
-  const existingWorkstreams = store.listWorkstreams(200);
 
   const failures: AgentLogsScanResult['failures'] = [];
   const upsertRes = { inserted: 0, skipped: 0 };
@@ -202,7 +204,10 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
       continue;
     }
     if (parsed.skippedMalformed) {
-      failures.push({ file: target.filePath, reason: `${parsed.skippedMalformed} malformed JSONL record(s)` });
+      failures.push({
+        file: target.filePath,
+        reason: `${parsed.skippedMalformed} malformed JSONL record(s)`,
+      });
     }
     if (!parsed.delta) {
       if (parsed.wasReset) parsed.nextCursor.meta_json.reset_pending = true;
@@ -214,15 +219,16 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     delete parsed.nextCursor.meta_json.reset_pending;
     const delta = parsed.delta;
     const repoId = resolveSessionRepoId(delta.cwd, delta.touched_files, machinePaths);
-    const repoPolicy: SyncPolicy =
-      store.getRepoPolicy(repoId)?.policy ?? 'full';
+    if (options.allowedRepos && !options.allowedRepos.has(repoId)) continue;
+    const repoPolicy: SyncPolicy = store.getRepoPolicy(repoId)?.policy ?? 'full';
 
     const wmuxInfo = wmuxMap.get(delta.session_id);
     if (wmuxInfo) wmuxEnriched++;
 
     const fileName = sanitizeTranscriptFilename(delta.provider, delta.session_id);
     const existingPath = path.join(transcriptCacheDir, fileName);
-    const existingTranscript = parsed.wasReset || !prevCursor ? null : readDistilledTranscriptGz(existingPath);
+    const existingTranscript =
+      parsed.wasReset || !prevCursor ? null : readDistilledTranscriptGz(existingPath);
 
     const mergedTranscript = mergeDistilledTranscript(existingTranscript, delta, {
       repo_id: repoId,
@@ -245,12 +251,10 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
         env,
         ts: delta.updated_at,
         kind: 'agent_session',
+        branch: mergedTranscript.branch,
         repo_id: repoId,
         summary: summaryText,
-        tags: [
-          delta.provider,
-          ...(wmuxInfo ? [`wmux:${wmuxInfo.tower_name}`] : []),
-        ],
+        tags: [delta.provider, ...(wmuxInfo ? [`wmux:${wmuxInfo.tower_name}`] : [])],
         refs: {
           provider: delta.provider,
           session_id: delta.session_id,
@@ -263,9 +267,14 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
       }),
     );
 
-    // Attach session to the most recently active workstream for the same repo, or create a session workstream
-    const matchingWs = existingWorkstreams.find(
-      (ws) => repoId !== 'unmapped:local' && ws.repos.includes(repoId),
+    const matchingWs = cluster(
+      store,
+      options.model,
+      repoId,
+      summaryText,
+      updatedMs,
+      { provider: delta.provider, session_id: delta.session_id },
+      mergedTranscript.branch,
     );
     const wsId = workstreamIdForSession(repoId, delta.session_id, matchingWs?.workstream_id);
     const incoming: Workstream = {
@@ -274,10 +283,7 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
       status: matchingWs?.status ?? 'active',
       summary: matchingWs?.summary ?? summaryText,
       open_items: matchingWs?.open_items ?? [],
-      tags: [
-        delta.provider,
-        ...(wmuxInfo ? [wmuxInfo.tower_name] : []),
-      ],
+      tags: [delta.provider, ...(wmuxInfo ? [wmuxInfo.tower_name] : [])],
       repos: repoId !== 'unmapped:local' ? [repoId] : [],
       branches: [],
       docs: [],
@@ -293,9 +299,10 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
       last_activity_at: updatedMs,
     };
     store.db.exec('BEGIN IMMEDIATE');
-    let upsertedWs;
+
     try {
-      upsertedWs = store.upsertWorkstream(incoming);
+      store.upsertWorkstream(incoming);
+      if (repoPolicy === 'full' && env === 'local') queueSummary(store, wsId, written.relRef, updatedMs);
       const result = store.upsertEvents(events);
       store.setScanCursor(parsed.nextCursor);
       store.db.exec('COMMIT');
@@ -305,10 +312,6 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
       store.db.exec('ROLLBACK');
       throw err;
     }
-    if (!matchingWs) {
-      existingWorkstreams.unshift(upsertedWs);
-    }
-
     sessions.push({
       provider: delta.provider,
       session_id: delta.session_id,

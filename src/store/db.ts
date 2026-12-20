@@ -113,7 +113,7 @@ function workstreamIndexFields(ws: Workstream): {
   docsText: string;
 } {
   return {
-    tagsText: ws.tags.join(' '),
+    tagsText: [...ws.tags,...(ws.decisions??[]),...ws.open_items].join(' '),
     reposText: ws.repos.join(' '),
     branchesText: ws.branches.map((b) => b.name).join(' '),
     docsText: ws.docs.map((d) => d.rel_path).join(' '),

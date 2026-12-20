@@ -79,6 +79,7 @@ export async function parseClaudeLogFile(
     typeof prevCursor?.meta_json.session_id === 'string'
       ? prevCursor.meta_json.session_id
       : fallbackSessionId;
+  let branch=typeof prevCursor?.meta_json.branch==='string'?prevCursor.meta_json.branch:undefined;
   let cwd =
     typeof prevCursor?.meta_json.cwd === 'string' ? prevCursor.meta_json.cwd : undefined;
   let startedAt =
@@ -101,6 +102,7 @@ export async function parseClaudeLogFile(
       if (!startedAt) startedAt = ts;
       lastTs = ts;
     }
+    if(typeof rec.gitBranch==='string' && rec.gitBranch.trim()) branch=rec.gitBranch.trim();
     if (typeof rec.sessionId === 'string' && rec.sessionId.trim()) {
       sessionId = rec.sessionId.trim();
     }
@@ -164,6 +166,7 @@ export async function parseClaudeLogFile(
     provider: 'claude',
     session_id: sessionId,
     cwd,
+    branch,
     started_at: startedAt,
     first_user_prompt: firstUserPrompt,
   };
@@ -183,6 +186,7 @@ export async function parseClaudeLogFile(
       provider: 'claude',
       session_id: sessionId,
       cwd,
+      branch,
       started_at: startedAt,
       updated_at: lastTs ?? new Date(streamRes.nextCursor.mtime_ms).toISOString(),
       touched_files: [...touchedFiles],

@@ -761,6 +761,7 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
   }
 
   // M-3: Scan local branches only (`--branches`), excluding remote tracking branches & refs/stash
+  const defaultHistory = new Set((runGit(repoPath, ['rev-list','-n',String(maxRecentCommits),defaultBranch])??'').split('\n'));
   const commitsRaw = runGit(repoPath, [
     'log',
     '--branches',
@@ -779,6 +780,7 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
           env,
           ts: new Date(Number(ct) * 1000 || nowMs).toISOString(),
           kind: 'git_commit',
+          branch:defaultHistory.has(sha)?defaultBranch:undefined,
           repo_id: repoId,
           summary: subject,
           tags: [path.basename(repoPath)],
@@ -892,16 +894,17 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
     });
   }
 
-  // Upsert default-branch repo-level workstream when docs exist
-  if (scannedDocs.length > 0) {
-    const defaultSnap = currentBranches.get(defaultBranch);
+  // A repository with only default-branch commits must still appear in recent.
+  const defaultSnap = currentBranches.get(defaultBranch);
+  if (scannedDocs.length > 0 || defaultSnap) {
+    const head = events.find(e=>e.kind==='git_commit' && e.refs.commit_sha===defaultSnap?.head_sha);
     store.upsertWorkstream({
       workstream_id: deterministicWorkstreamId(repoId, defaultBranch),
       title: `${path.basename(repoPath)} (${defaultBranch})`,
       status: 'active',
-      summary: redactText(`${path.basename(repoPath)} 기본 브랜치 문서 ${scannedDocs.length}건`),
+      summary: head?.summary ?? redactText(`${path.basename(repoPath)} 기본 브랜치 문서 ${scannedDocs.length}건`),
       open_items: [],
-      tags: [path.basename(repoPath), defaultBranch, 'docatlas'],
+      tags: [path.basename(repoPath), defaultBranch, 'default-branch', ...(scannedDocs.length?['docatlas']:[])],
       repos: [repoId],
       branches: defaultSnap
         ? [
