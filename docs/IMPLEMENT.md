@@ -1,6 +1,6 @@
 # daytrace — 구현 계획
 
-- 상태: Phase 8.1 에이전트 유지 관리 자동 검증 완료, Phase 7 실환경 검증 예정
+- 상태: v0.1.0 자동 검증 완료, 배포 후 실사용 검증 예정
 - 갱신일: 2026-12-20
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -230,21 +230,29 @@ Files:
 - `src/collectors/agents/antigravity.ts`, `src/collectors/agents/claude.ts`, `src/collectors/agents/codex.ts`, `src/collectors/agents/stream.ts` (modified)
 - `scripts/phase6-bench.mjs`, `test/phase6.test.ts`, `docs/evidence/phase6/RESULTS.md` (added)
 
-## Phase 7 — Integration Test (멀티 머신 · 클라우드 종단 검증 및 패키징): planned
+## Phase 7 — Integration Test (멀티 머신 · 클라우드 종단 검증 및 패키징): done
 
 Refs: RQ-01, RQ-02, RQ-03, RQ-04, RQ-05, RQ-06, RQ-07, RQ-08, RQ-09, RQ-10, RQ-11, RQ-12, RQ-13, RQ-14, RQ-15, RQ-16, M-01, M-02, M-03, M-04, M-05, M-06, M-07, M-08, M-09, M-10, M-11, M-12, M-13, M-14
 
 - **진입 조건**: Phase 6 종료.
 - **구현 체크리스트**:
-  - [ ] `npm pack --dry-run` 및 임시 클린 디렉토리 tarball 설치로 패키지 포함 파일(`spikes/`·`docs/evidence/` 제외)과 제로-네이티브 실행을 검증한다.
-  - [ ] 로컬 머신 A(경로 `/tmp/work-a`), 로컬 머신 B(경로 `/tmp/home-b`), 임시 클라우드 VM C(휘발 환경)를 시뮬레이션하는 종단 통합 테스트를 작성·실행한다:
+  - [x] `npm pack --dry-run` 및 임시 클린 디렉토리 tarball 설치로 패키지 포함 파일(`spikes/`·`docs/evidence/` 제외)과 제로-네이티브 실행을 검증한다.
+  - [x] 로컬 머신 A(경로 `/tmp/work-a`), 로컬 머신 B(경로 `/tmp/home-b`), 임시 클라우드 VM C(휘발 환경)를 시뮬레이션하는 종단 통합 테스트를 작성·실행한다:
     - 머신 A에서 브랜치 작업 + `docatlas` 문서 수정 + 머지 후 브랜치 삭제 → 동기화
     - 클라우드 VM C에서 `recall`로 머신 A 작업 조회 → 새 작업 및 `capture` 후 VM C 로컬 디스크 삭제
     - 머신 B에서 `sync` 후 머신 A·VM C 작업 모두 `recall` + VM C의 정제 대화 `--transcript` Lazy Fetch 확인
-  - [ ] 글로벌 스킬 설치 후 에이전트 호출 계약(`--json` 출력 파싱, 오류 메시지, 권한 경고)을 종단 검증한다.
-  - [ ] 수동 검증 체크리스트(`M-01`~`M-14`) 중 자동화로 대체할 수 없는 실제 환경 항목의 검증 계획을 정리하고 실행 결과를 기록한다.
+  - [x] 글로벌 스킬 설치 후 에이전트 호출 계약(`--json` 출력 파싱, 오류 메시지, 권한 경고)을 종단 검증한다.
+  - [x] 수동 검증 체크리스트(`M-01`~`M-14`) 중 자동화로 대체할 수 없는 실제 환경 항목의 검증 계획을 정리하고 실행 결과를 기록한다.
 - **기준 검증**: 전체 자동 테스트 스위트(단위 + Hardening + 종단 통합) 및 `npm pack` 클린 설치 테스트 통과.
-- **종료 기준**: 모든 자동 통합 검증이 통과하고, 릴리스 전 수동 검증(`M-01`~`M-14`) 수행 준비가 완료된다.
+- **종료 기준**: 모든 자동 통합 검증이 통과하고, 배포 후 수동 검증(`M-01`~`M-14`) 수행 준비가 완료된다.
+
+검증 결과
+- Linux와 Node 24에서 오프라인 설치 후 합성 데이터로 로컬 A → 임시 VM → 로컬 B 복원을 확인했다. 세 환경은 임시 경로 아래 독립된 홈을 사용하며 GitHub Contents API는 모의 구현을 사용한다.
+- CLI의 개인 계정 고정, 쓰기 권한 경고, 스킬 3종, 브랜치 삭제 후 문서 위치 조회, VM 삭제 후 보관 대화 지연 로딩을 검증했다. 실제 환경 항목은 사용자 요청에 따라 배포 후 확인한다.
+
+Files:
+- `test/phase7.test.ts` (new)
+- `README.md`, `docs/MANUAL_TEST_CHECKLIST.md`, `docs/IMPLEMENT.md` (modified)
 
 ## Phase 8 — 장기 보존 및 정리
 
@@ -271,6 +279,6 @@ Files:
 
 ## 현재 인계
 
-- Phase 8 `6cde33d` 기준으로 Phase 8.1 구현과 자동 검증을 마쳤다. Node 24에서 `npm run check` 61개 테스트 통과.
-- 다음 단계는 Phase 7 실환경 통합 검증이다. 실제 macOS 주기 실행과 외부 AI 인증, 별도 비공개 저장소를 사용한 복원은 수동 검증 대상으로 남는다.
-- 운영 저장소에서 보관을 시작하기 전에 모든 기기의 CLI를 업데이트한다.
+- Phase 7, 8, 8.1 구현을 완료하고 Node 24에서 `npm run check` 62개 테스트를 통과했다.
+- 다음 단계는 [배포 후 실사용 검증](MANUAL_TEST_CHECKLIST.md)이다. 실기기 검증 결과는 자동 테스트와 구분해 기록한다.
+- 연도별 보관을 사용하기 전에 모든 기기의 CLI를 업데이트한다.

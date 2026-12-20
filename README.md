@@ -1,9 +1,28 @@
 # daytrace
 Personal cross-repo working memory for developers and AI coding agents — track git activity, deleted branches, docs, and Claude/Codex/Antigravity sessions across machines.
 
+## Install a GitHub release
+
+Use Node.js 24 LTS with npm and the GitHub CLI. Node.js 22.13+ also enables the built-in SQLite module by default. Download the prebuilt package and its checksum from [v0.1.0](https://github.com/superlucky84/daytrace/releases/tag/v0.1.0).
+
+```sh
+gh release download v0.1.0 -R superlucky84/daytrace -p daytrace-0.1.0.tgz -p SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+npm install --offline --ignore-scripts --global --prefix "$HOME/.local" ./daytrace-0.1.0.tgz
+export PATH="$HOME/.local/bin:$PATH"
+daytrace --version
+```
+
+Use a private store you control. Upgrade every client before installing the new maintenance-enabled skills. Replace OWNER and LOGIN with your store owner and GitHub login.
+
+```sh
+daytrace bootstrap --store OWNER/daytrace-store --store-account LOGIN
+daytrace doctor
+```
+
 ## Sync with a private GitHub store
 
-Use Node.js 22.5+ and an authenticated GitHub CLI. Run `npm ci && npm run build` in the source checkout. The examples use the installed `daytrace` command. From a checkout, use `node bin/daytrace.js` instead.
+Use Node.js 22.13+ and an authenticated GitHub CLI. Run `npm ci && npm run build` in the source checkout. The examples use the installed `daytrace` command. From a checkout, use `node bin/daytrace.js` instead.
 
 ```sh
 daytrace init --root ~/work --profile work
@@ -21,7 +40,7 @@ Sync pulls the catalog and three calendar months of events. If access fails, kee
 
 ## One destination across accounts and fresh VMs
 
-Use a trusted checkout, Node.js 22.5+ with SQLite enabled, npm and a recent GitHub CLI. Choose a private repository where storing this information is permitted. In the examples, replace OWNER and LOGIN with the repository owner and your selected GitHub login.
+Use a trusted checkout, Node.js 22.13+ with SQLite enabled, npm and a recent GitHub CLI. Choose a private repository where storing this information is permitted. In the examples, replace OWNER and LOGIN with the repository owner and your selected GitHub login.
 
 ```sh
 daytrace init --store OWNER/daytrace-store --store-account LOGIN --root ~/work --profile work
