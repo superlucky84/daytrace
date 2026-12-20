@@ -149,6 +149,7 @@
 - [ ] (기존 설정) `init --profile work`로 제한한 루트의 세션 대화와 파일 경로·요청 문구가 원격 `workstreams.json`과 `transcripts/`에 없는지 확인한다.
 - [ ] 한 대화에서 등록 저장소를 고치다가 `~/.tmux.conf`, `~/.config/nvim` 설정과 `/tmp` 임시 파일을 건드린다. 대화가 업로드되는지, 반대로 등록하지 않은 `~/src/other` 저장소를 건드리면 로컬에만 남는지 확인한다.
 - [ ] 홈 폴더에서 Claude Code를 시작해 등록 저장소로 이동해 작업한 대화가 그 저장소의 대화로 업로드되는지 확인한다.
+- [ ] 클라우드 대화 도중 관련 저장소를 체크아웃 폴더 밖(`~/other`, `/tmp/other`)에 클론해 함께 고친다. 다음 수집 응답의 `adopted`와 `doctor`의 `roots`에 그 경로가 있고, 다른 기기에서 두 저장소의 커밋과 대화가 보이는지 확인한다.
 - [ ] 같은 클라우드 환경에서 새 대화 두 개를 연달아 시작하고 각 대화의 `doctor --json`에서 `machine_id`가 서로 다른지 확인한다(시작 스크립트 결과 캐시 대비).
 - [ ] 클라우드 대화에서 응답이 끝난 뒤 1~2분 안에 `doctor`의 `last_capture.trigger=hook`이 보이는지 확인한다. 보이지 않으면 `~/.claude/settings.json`의 `# daytrace-hook` 항목과 `~/.local/share/daytrace/logs/capture.log`를 기록한다.
 - [ ] Linux 로컬에서 `setup`이 `scheduled.installed=false`와 이유를 반환하고 Claude Code 훅으로만 수집되는지 확인한다.

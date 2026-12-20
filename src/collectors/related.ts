@@ -125,5 +125,33 @@ export function relatedCapture(
     )
       throw new Error('--related-root requires distinct registered personal/full Git repositories');
   }
-  return { scope, link, explicit };
+  /**
+   * Cloud only (Phase 9.6): take a checkout a session actually used into this capture
+   * as a personal/full root. Refuses symlinks and anything already restricted.
+   */
+  function adopt(dir: string): RepoScanResult | undefined {
+    const absolute = path.resolve(dir);
+    const known = scanned.get(absolute);
+    if (known && initial.has(absolute)) return known;
+    const stat = fs.lstatSync(absolute, { throwIfNoEntry: false });
+    if (!stat?.isDirectory() || !fs.existsSync(path.join(absolute, '.git'))) return;
+    if (
+      roots.some(
+        (r) =>
+          contains(path.resolve(r.path), absolute) && (r.profile !== 'personal' || resolveEffectivePolicy(r) !== 'full'),
+      )
+    )
+      return;
+    const prior = store.getRepoPolicy(resolveRepoIdentity(absolute).repoId);
+    if (prior && (prior.policy !== 'full' || prior.profile !== 'personal')) return;
+    const result =
+      known ?? scanGitRepo({ store, repoPath: absolute, machineId, env, policy: 'full', profile: 'personal' });
+    if (!known) selected.push(result);
+    if (!roots.some((r) => path.resolve(r.path) === absolute)) roots.push({ path: absolute, profile: 'personal' });
+    initial.set(absolute, result);
+    scanned.set(absolute, result);
+    approved?.add(absolute);
+    return result;
+  }
+  return { scope, link, explicit, adopt };
 }

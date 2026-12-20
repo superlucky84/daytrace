@@ -292,3 +292,63 @@ it('initializes a cloud VM from its setup script and captures every checkout thr
   assert.ok(JSON.stringify(found).includes('Ledger importer rescue'), JSON.stringify(found));
   void two;
 });
+
+it('adds checkouts a cloud session used outside the checkout folder', (t) => {
+  const w = world(t);
+  const checkouts = path.join(w.dir, 'checkouts');
+  const one = w.repo(path.join(checkouts, 'one'), 'one');
+  // Cloned mid-session next to the home folder, and a tool checkout that must stay out.
+  const other = w.repo(path.join(w.home, 'other'), 'other');
+  const nvim = w.repo(path.join(w.home, '.config', 'nvim'), 'nvim');
+  const store = ['--store', 'personal/memory', '--store-account', 'personal'];
+  w.run(['cloud-init', ...store], { cwd: checkouts });
+
+  const at = new Date().toISOString();
+  const edit = (file: string) => ({
+    type: 'assistant',
+    sessionId: 'pair',
+    cwd: one,
+    timestamp: at,
+    message: { content: [{ type: 'tool_use', name: 'Edit', input: { file_path: file } }] },
+  });
+  const log = path.join(w.home, '.claude', 'projects', 'x', 'pair.jsonl');
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  fs.writeFileSync(
+    log,
+    [
+      { type: 'user', sessionId: 'pair', cwd: one, timestamp: at, message: { content: 'fix the shared parser in both' } },
+      edit(path.join(one, 'README.md')),
+      edit(path.join(other, 'src', 'parser.ts')),
+      edit(path.join(nvim, 'init.lua')),
+    ]
+      .map((row) => JSON.stringify(row))
+      .join('\n') + '\n',
+  );
+
+  const first = w.run(['capture', '--maintenance']);
+  assert.deepEqual(first.adopted, [other]);
+  assert.deepEqual(first.repos.map((r: { repo_id: string }) => r.repo_id).sort(), [
+    'github.com/demo/one',
+    'github.com/demo/other',
+  ]);
+  const config = JSON.parse(fs.readFileSync(path.join(w.env.DAYTRACE_HOME!, 'config.json'), 'utf8'));
+  assert.deepEqual(
+    config.workspaces.map((x: { path: string }) => x.path),
+    [checkouts, other],
+    'kept for later captures',
+  );
+  const machine = config.machine_id;
+  const text = fs
+    .readdirSync(path.join(w.store, 'events', machine))
+    .map((f) => fs.readFileSync(path.join(w.store, 'events', machine, f), 'utf8'))
+    .join('');
+  assert.ok(text.includes('github.com/demo/other'), "the other repository's commits are uploaded");
+  assert.ok(text.includes('"session_id":"pair"'), 'the conversation is uploaded');
+  assert.ok(!text.includes('github.com/demo/nvim'));
+  assert.ok(fs.readdirSync(path.join(w.store, 'transcripts'), { recursive: true }).length);
+
+  // The next capture scans it as a registered root; nothing new to adopt.
+  const next = w.run(['capture', '--maintenance']);
+  assert.equal(next.adopted, undefined);
+  assert.ok(next.repos.some((r: { repo_id: string }) => r.repo_id === 'github.com/demo/other'));
+});

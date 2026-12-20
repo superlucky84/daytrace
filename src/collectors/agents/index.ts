@@ -55,6 +55,11 @@ export interface ScanAgentLogsOptions {
   roots?: readonly WorkspaceRootConfig[];
   /** Temp folders whose unregistered checkouts are throwaway clones. Defaults to the OS temp folders. */
   tempRoots?: readonly string[];
+  /**
+   * Cloud capture: called with each project checkout a session used outside the
+   * scanned repositories. Returns the repository ID when it was added to the capture.
+   */
+  adoptCheckout?: (dir: string) => string | undefined;
   linkRepositories?: (
     sources: ReadonlySet<string>,
     session: string,
@@ -260,8 +265,11 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     })),
   ];
 
-  const machinePaths = store.listMachinePaths(machineId);
+  let machinePaths = store.listMachinePaths(machineId);
   const checkouts = new Map<string, string | null>();
+  const home = os.homedir();
+  // In the cloud every checkout a session used is adopted, temp clones included.
+  const temps = options.adoptCheckout ? [] : options.tempRoots;
   const wmuxMap = loadWmuxEnrichmentMap(options.wmuxDbPath ?? defaultWmuxDbPath());
 
   const failures: AgentLogsScanResult['failures'] = [];
@@ -316,8 +324,18 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     const sid = JSON.stringify([delta.provider, delta.session_id]);
     // Keep file-only crossings visible to subsequent incremental captures.
     parsed.nextCursor.meta_json.contexts = [...sources];
+    if (options.adoptCheckout) {
+      let adopted = false;
+      for (const source of sources) {
+        if (neutralPath(source, machinePaths, options.roots, checkouts, home, temps)) continue;
+        if (!path.isAbsolute(source) || matchPathToMachineRepo(source, machinePaths)) continue;
+        const dir = enclosingCheckout(path.resolve(source), checkouts);
+        if (dir && options.adoptCheckout(dir)) adopted = true;
+      }
+      if (adopted) machinePaths = store.listMachinePaths(machineId);
+    }
     const relevant = new Set(
-      [...sources].filter((source) => !neutralPath(source, machinePaths, options.roots, checkouts, os.homedir(), options.tempRoots)),
+      [...sources].filter((source) => !neutralPath(source, machinePaths, options.roots, checkouts, home, temps)),
     );
     const natural = resolveSessionRepoId(delta.cwd, delta.touched_files, machinePaths);
     const recorded = store.db.prepare('SELECT value FROM meta WHERE key=?').get('origin:' + sid)?.value;
