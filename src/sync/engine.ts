@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
+import { StoreError } from '../core/crypto.js';
+import { KEY_HELP } from '../core/keychain.js';
 import { parseEventsJsonl, serializeEventsJsonl, mergeEventLists } from '../core/jsonl.js';
 import { mergeWorkstream, mergeWorkstreamCatalog } from '../core/merge.js';
 import { redactUnknown } from '../core/redaction.js';
@@ -17,12 +19,24 @@ import type {
   OutboxItem,
 } from '../core/types.js';
 import type { DaytraceStore } from '../store/db.js';
-import { decode, resolveArchive } from './archive.js';
-import { gitBlobSha, Remote } from './gh-api.js';
+import { decode, digest as digestOf, resolveArchive, unpackCopy } from './archive.js';
+import { Remote } from './gh-api.js';
+import { CATALOG, HEADER, MANIFEST, openVault, type Vault } from './vault.js';
 import { readPackageVersion } from '../core/version.js';
 
 const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
-const MONTH_FILE = /^events\/([\w-][\w.-]*)\/(\d{4}-\d{2})\.jsonl$/;
+const MONTH_FILE = /^events\/[0-9a-f]{16}\/(\d{4}-\d{2})\.enc$/;
+
+/** A sync that kept its pending work locally. `code` is set for key and store problems. */
+export class SyncError extends Error {
+  constructor(
+    message: string,
+    public code: string | undefined,
+    public outbox: number,
+  ) {
+    super(message);
+  }
+}
 
 function archivePath(cache: string, ref: string) {
   if (!/^transcripts\/[\w.-]+\.json\.gz$/.test(ref)) throw new Error('Invalid transcript reference');
@@ -40,21 +54,55 @@ export function showTranscript(store: DaytraceStore, cache: string, id: string, 
   if (!session?.transcript_ref) throw new Error('No transcript reference for ' + id);
   const file = archivePath(cache, session.transcript_ref);
   if (fs.existsSync(file)) {
-    const value = decode(fs.readFileSync(file), session);
+    const value = decode(unpackCopy(fs.readFileSync(file)), session);
     store.db
       .prepare('INSERT OR REPLACE INTO meta VALUES (?,?)')
       .run('viewed:' + session.transcript_ref, String(Date.now()));
     return value;
   }
-  const remote = connect();
-  const raw = remote.read(session.transcript_ref)?.data;
-  if (!raw) throw new Error('Transcript unavailable (HTTP 404)');
-  const { data, value } = resolveArchive(remote, raw, session);
-  fs.mkdirSync(cache, { recursive: true });
+  const value = fetchTranscript(openVault(connect()), file, session.transcript_ref, session);
+  if (!value) throw new Error('Transcript unavailable (HTTP 404)');
+  return value;
+}
+
+/** Decrypt one stored conversation into the local cache. Undefined when the store has no copy. */
+function fetchTranscript(vault: Vault, file: string, ref: string, session: SessionRef) {
+  const raw = vault.read(vault.transcriptPath(ref));
+  if (!raw) return undefined;
+  const { data, value } = resolveArchive(vault, raw, session);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = file + '.' + randomUUID();
-  fs.writeFileSync(temp, data, { mode: 0o600 });
+  fs.writeFileSync(temp, gzipSync(data), { mode: 0o600 });
   fs.renameSync(temp, file);
   return value;
+}
+
+/**
+ * Restore the conversations of the last `days` days after a sync, for a new or
+ * reinstalled computer. Copies that already exist locally are left alone.
+ */
+export function pullTranscripts(
+  store: DaytraceStore,
+  cache: string,
+  remote: Remote,
+  days: number,
+  now = Date.now(),
+) {
+  const since = now - days * 86_400_000;
+  const wanted = new Map<string, SessionRef>();
+  for (const ws of store.listWorkstreams(-1))
+    for (const session of ws.sessions)
+      if (session.transcript_ref && (session.last_seen_at ?? ws.last_activity_at) >= since)
+        wanted.set(session.transcript_ref, session);
+  const result = { days, restored: 0, present: 0, missing: 0 };
+  let vault: Vault | undefined;
+  for (const [ref, session] of wanted) {
+    const file = archivePath(cache, ref);
+    if (fs.existsSync(file)) result.present++;
+    else if (fetchTranscript((vault ??= openVault(remote)), file, ref, session)) result.restored++;
+    else result.missing++;
+  }
+  return result;
 }
 
 function parseEvents(data?: Buffer) {
@@ -206,6 +254,7 @@ export function sync(
   related?: RelatedScope,
 ) {
   const { months, archives, workstreams } = plan(store, machine, roots, scope, skipAgents, related);
+  // Logical names stay local, in outbox IDs and `sent:` receipts. The vault maps them to stored paths.
   const catalog = 'workstreams.json';
   const pending = new Map<string, OutboxItem['kind']>();
   for (const file of months.keys()) pending.set(file, 'event');
@@ -280,13 +329,21 @@ export function sync(
     const pinned = store.db.prepare("SELECT value FROM meta WHERE key='sync_repo'").get()?.value;
     if (typeof pinned === 'string' && expected && pinned.toLowerCase() !== expected.toLowerCase())
       throw new Error('Local database bound to ' + pinned + '. Use a separate DAYTRACE_HOME.');
-    remote.connect(expected ?? (typeof pinned === 'string' ? pinned : undefined));
+    const target = expected ?? (typeof pinned === 'string' ? pinned : undefined);
+    // Without a key there is nothing to send, so do not even contact GitHub.
+    if (target) remote.key(target);
+    remote.connect(target);
     store.db.prepare("INSERT OR IGNORE INTO meta(key,value) VALUES ('sync_repo',?)").run(remote.repo);
     // Receipts say what this database last sent; `pulled:` keys hold the blob SHA last
     // seen. With a tree listing an idle sync reads two trees and writes nothing.
     const sent = (file: string) => 'sent:' + remote.repo + ':' + file;
     const seen = (file: string) => 'pulled:' + remote.repo + ':' + file;
     const root = remote.tree();
+    const vault = openVault(remote, { root, verified: meta(seen(HEADER)) });
+    if (vault.empty)
+      forgetReceipts(store, remote.repo, (ref) =>
+        [archivePath(cache, ref), outbox.file(prefix + ref)].some((copy) => fs.existsSync(copy)),
+      );
     let listing: Map<string, string> | undefined;
     const eventsTree = root?.get('events');
     if (root && !eventsTree) listing = new Map();
@@ -311,16 +368,16 @@ export function sync(
         done(file, false);
         continue;
       }
-      const value = decode(fs.readFileSync(local), session);
-      const data = gzipSync(JSON.stringify(redactUnknown(value)));
-      const digest = createHash('sha256').update(data).digest('hex');
+      const value = decode(unpackCopy(fs.readFileSync(local)), session);
+      const data = Buffer.from(JSON.stringify(redactUnknown(value)));
+      const digest = digestOf(data);
       if (store.db.prepare('SELECT 1 FROM meta WHERE key=? AND value=?').get(receipt, digest)) {
         done(file, false);
         continue;
       }
-      const changed = remote.update(file, (old) => {
+      const { changed } = vault.update(vault.transcriptPath(file), (old) => {
         if (old) {
-          const previous = resolveArchive(remote, old, session);
+          const previous = resolveArchive(vault, old, session);
           if (
             previous.data.equals(data) ||
             Date.parse(previous.value.updated_at) > Date.parse(value.updated_at)
@@ -333,56 +390,54 @@ export function sync(
       put('sentstat:' + remote.repo + ':' + file, stamp);
       done(file, changed);
     }
+    const own = new Set<string>();
     for (const [file, group] of months) {
       const digest = sha256(JSON.stringify(group));
+      const stored = vault.eventsPath(machine, file.slice(-13, -6));
+      own.add(stored);
       // Only this machine writes its month files. Resend when the file is missing remotely.
-      if (listing?.has(file) && meta(sent(file)) === digest) {
+      if (listing?.has(stored) && meta(sent(file)) === digest) {
         done(file, false);
         continue;
       }
-      let final: Buffer | undefined;
-      const changed = remote.update(file, (old) => {
+      const { changed, sha } = vault.update(stored, (old) => {
         const merged = mergeEventLists(parseEvents(old), group);
         pulled += store.upsertEvents(merged).inserted;
-        final = Buffer.from(serializeEventsJsonl(merged));
-        return final;
+        return Buffer.from(serializeEventsJsonl(merged));
       });
       put(sent(file), digest);
-      if (final) put(seen(file), gitBlobSha(final));
+      if (sha) put(seen(stored), sha);
       done(file, changed);
     }
     const machines = listing ? new Set<string>() : new Set(remote.machines());
-    const manifestKnown = !!root?.has('manifest.json') && meta(sent('manifest.json')) === machine;
+    const manifestKnown = !!root?.has(MANIFEST) && meta(sent('manifest.json')) === machine;
     if (
       months.size &&
       !manifestKnown &&
-      remote.update('manifest.json', (old) => {
+      vault.update(MANIFEST, (old) => {
         const manifest = old ? JSON.parse(old.toString()) : { schema_version: 1, machines: [] };
         if (manifest.schema_version !== 1 || !Array.isArray(manifest.machines))
           throw new Error('Unsupported remote manifest');
         if (manifest.machines.includes(machine)) return;
         manifest.machines = [...new Set([...manifest.machines, machine])].sort();
         return Buffer.from(JSON.stringify(manifest));
-      })
+      }).changed
     )
       writes++;
     if (months.size) put(sent('manifest.json'), machine);
     if (listing) {
-      pulled += pullListed(store, remote, listing, now, new Set(months.keys()), meta, (file, sha) =>
-        put(seen(file), sha),
-      );
+      pulled += pullListed(store, vault, listing, now, own, meta, (file, sha) => put(seen(file), sha));
       if (eventsTree) {
         put(seen('events'), eventsTree);
         put(seen('events-listing'), JSON.stringify([...listing]));
       }
-    } else pulled += pullMonths(store, remote, machines, now, new Set(months.keys()));
+    } else pulled += pullMonths(store, vault, machines, now, own);
     const catalogDigest = sha256(JSON.stringify(workstreams));
-    const remoteCatalog = root?.get(catalog);
-    if (root && remoteCatalog === meta(seen(catalog)) && meta(sent(catalog)) === catalogDigest) {
+    const remoteCatalog = root?.get(CATALOG);
+    if (root && remoteCatalog === meta(seen(CATALOG)) && meta(sent(catalog)) === catalogDigest) {
       done(catalog, false);
     } else {
-      let final: Buffer | undefined;
-      const changed = remote.update(catalog, (old) => {
+      const { changed, sha } = vault.update(CATALOG, (old) => {
         const previous: WorkstreamCatalog = old
           ? JSON.parse(old.toString())
           : { schema_version: 1, updated_at: 0, workstreams: [] };
@@ -395,35 +450,61 @@ export function sync(
           previous.updated_at,
         );
         for (const w of previous.workstreams) store.upsertWorkstream(w);
-        final = old;
         if (JSON.stringify(previous.workstreams) === JSON.stringify(merged.workstreams)) return;
         merged.updated_at = Math.max(now.getTime(), previous.updated_at);
-        final = Buffer.from(JSON.stringify(merged));
-        return final;
+        return Buffer.from(JSON.stringify(merged));
       });
       put(sent(catalog), catalogDigest);
-      if (final) put(seen(catalog), gitBlobSha(final));
+      if (sha) put(seen(CATALOG), sha);
       done(catalog, changed);
     }
+    if (vault.receipt) put(seen(HEADER), vault.receipt);
     return { repo: remote.repo, writes, pulled, outbox: store.listOutbox().length };
   } catch (error) {
-    const message = (remote.repo || expected || '<gh account>/daytrace-store') + ': ' + String(error);
+    const code = error instanceof StoreError ? error.code : undefined;
+    const message =
+      (remote.repo || expected || '<gh account>/daytrace-store') +
+      ': ' +
+      (code ? (error as Error).message : String(error));
     for (const [file, kind] of pending) {
       queue(file, kind, message);
       if (kind === 'transcript') outbox.preserve(prefix + file, archivePath(cache, file));
     }
-    throw new Error(
+    const waiting = store.listOutbox().length;
+    throw new SyncError(
       message +
         '; outbox=' +
-        store.listOutbox().length +
-        '. Check gh auth and repository access, then rerun daytrace sync.',
+        waiting +
+        (code
+          ? '. Pending work stays on this computer and uploads after the key or store is fixed.' +
+            (message.includes(KEY_HELP) ? '' : ' Check it with: daytrace key verify')
+          : '. Check gh auth and repository access, then rerun daytrace sync.'),
+      code,
+      waiting,
     );
+  }
+}
+
+/**
+ * An empty store knows nothing of what this database sent to an earlier store with
+ * the same name. Drop those receipts so everything is sent again, except for
+ * conversations whose local copy is gone: they can no longer be sent.
+ */
+function forgetReceipts(store: DaytraceStore, repo: string, hasCopy: (ref: string) => boolean) {
+  const drop = store.db.prepare('DELETE FROM meta WHERE key=?');
+  for (const kind of ['sent:', 'sentstat:', 'pulled:', 'archived:']) {
+    const prefix = kind + repo + ':';
+    for (const row of store.db.prepare('SELECT key FROM meta WHERE substr(key,1,?)=?').all(prefix.length, prefix)) {
+      const file = String(row.key).slice(prefix.length);
+      if (kind === 'sent:' && file.startsWith('transcripts/') && !hasCopy(file)) continue;
+      drop.run(String(row.key));
+    }
   }
 }
 
 function pullMonths(
   store: DaytraceStore,
-  remote: Remote,
+  vault: Vault,
   machines: Set<string>,
   now: Date,
   exclude: Set<string>,
@@ -434,8 +515,8 @@ function pullMonths(
       const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1))
         .toISOString()
         .slice(0, 7);
-      const file = 'events/' + other + '/' + month + '.jsonl';
-      if (!exclude.has(file)) pulled += store.upsertEvents(parseEvents(remote.read(file)?.data)).inserted;
+      const file = 'events/' + other + '/' + month + '.enc';
+      if (!exclude.has(file)) pulled += store.upsertEvents(parseEvents(vault.read(file))).inserted;
     }
   }
   return pulled;
@@ -452,7 +533,7 @@ function recentMonths(now: Date) {
 // Read only month files whose blob changed since the last pull.
 function pullListed(
   store: DaytraceStore,
-  remote: Remote,
+  vault: Vault,
   listing: Map<string, string>,
   now: Date,
   exclude: Set<string>,
@@ -462,23 +543,23 @@ function pullListed(
   const window = recentMonths(now);
   let pulled = 0;
   for (const [file, sha] of listing) {
-    const month = MONTH_FILE.exec(file)?.[2];
+    const month = MONTH_FILE.exec(file)?.[1];
     if (!month || !window.has(month) || exclude.has(file)) continue;
-    if (meta('pulled:' + remote.repo + ':' + file) === sha) continue;
-    pulled += store.upsertEvents(parseEvents(remote.blob(sha))).inserted;
+    if (meta('pulled:' + vault.remote.repo + ':' + file) === sha) continue;
+    pulled += store.upsertEvents(parseEvents(vault.blob(file, sha))).inserted;
     mark(file, sha);
   }
   return pulled;
 }
 
 // Bootstrap never sends existing local events or archives to a new environment.
-export function pullContext(store: DaytraceStore, remote: Remote) {
-  const raw = remote.read('workstreams.json');
+export function pullContext(store: DaytraceStore, remote: Remote, vault = openVault(remote)) {
+  const raw = vault.read(CATALOG);
   if (raw) {
-    const catalog = JSON.parse(raw.data.toString()) as WorkstreamCatalog;
+    const catalog = JSON.parse(raw.toString()) as WorkstreamCatalog;
     if (catalog.schema_version !== 1 || !Array.isArray(catalog.workstreams))
       throw new Error('Unsupported remote catalog');
     for (const w of catalog.workstreams) store.upsertWorkstream(w);
   }
-  return pullMonths(store, remote, new Set(remote.machines()), new Date(), new Set());
+  return pullMonths(store, vault, new Set(remote.machines()), new Date(), new Set());
 }

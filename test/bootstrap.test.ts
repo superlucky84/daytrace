@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { it } from 'node:test';
+import { guarded } from './support/env.js';
 
 it('bootstraps fresh VMs, isolates GitHub accounts and never uploads on setup', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-bootstrap-'));
@@ -33,12 +34,12 @@ esac
   const run = (args: string[], code = 0, home = 'data') => {
     const result = spawnSync(process.execPath, ['bin/daytrace.js', ...args, '--json'], {
       encoding: 'utf8',
-      env: {
+      env: guarded({
         HOME: dir,
         PATH: dir + path.delimiter + process.env.PATH,
         DAYTRACE_HOME: path.join(dir, home),
         GH_TOKEN: 'work',
-      },
+      }),
     });
     assert.equal(result.status, code, result.stdout + result.stderr);
     return JSON.parse(result.stdout);
@@ -92,7 +93,7 @@ esac
   assert.equal(fs.readFileSync(installed[0], 'utf8'), 'own file');
 });
 
-it('publishes only bundled portable settings and three skills on explicit request', (t) => {
+it('publishes only encrypted portable settings and three skills on explicit request', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-publish-'));
   t.after(() => fs.rmSync(dir, { recursive: true }));
   fs.writeFileSync(
@@ -109,7 +110,7 @@ esac
   const run = (...args: string[]) => {
     const r = spawnSync(process.execPath, ['bin/daytrace.js', ...args, '--json'], {
       encoding: 'utf8',
-      env: { PATH: dir + ':' + process.env.PATH, HOME: dir },
+      env: guarded({ PATH: dir + ':' + process.env.PATH, HOME: dir }),
     });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     return JSON.parse(r.stdout);
@@ -118,5 +119,8 @@ esac
   run('skill', 'install');
   assert.ok(!fs.existsSync(path.join(dir, 'uploads')));
   run('skill', 'install', '--publish');
-  assert.equal(fs.readFileSync(path.join(dir, 'uploads'), 'utf8').trim().split('\n').length, 4);
+  const uploads = fs.readFileSync(path.join(dir, 'uploads'), 'utf8').trim().split('\n');
+  assert.equal(uploads.length, 5, 'the header, settings and three skills');
+  for (const route of uploads)
+    assert.match(route, /^repos\/personal\/memory\/contents\/(store\.json|config\/[0-9a-f]{32}\.enc)$/);
 });

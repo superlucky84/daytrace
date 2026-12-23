@@ -247,7 +247,7 @@ test/                     # 단위·경계·성능·멀티머신 통합 테스�
 
 ### Phase 10 (v0.2.0) 결정 체크리스트
 
-- [x] **DC-15 — 단일 저장소 E2E 전체 암호화 (2026-12-23 확정)**: GitHub/GitLab 이중 저장소 대신 단일 개인 GitHub Private Repo(`<user>/daytrace-store`)를 유지하고, Node 내장 `node:crypto`의 `AES-256-GCM`(제로 네이티브, 외부 의존성 0개)으로 모든 원격 페이로드와 경로 메타데이터를 E2E 암호화한다. 키가 없거나 암호화되지 않은 원격 업로드는 전면 차단한다(`encryption_required`).
+- [x] **DC-15 — 단일 저장소 E2E 전체 암호화 (2026-12-23 확정)**: GitHub/GitLab 이중 저장소 대신 단일 개인 GitHub Private Repo(`<user>/daytrace-store`)를 유지하고, Node 내장 `node:crypto`의 `AES-256-GCM`(제로 네이티브, 외부 의존성 0개)으로 모든 원격 페이로드와 경로 메타데이터를 E2E 암호화한다. 키가 없거나 암호화되지 않은 원격 업로드는 전면 차단한다(오류 코드는 10.1의 `encryption_key_missing`으로 통일).
   - *근거*: 사용자가 단일 저장소 운영 단순성과 회사 데이터 노출 방어를 동시에 요구했다(2026-12-23 옵션 2 선택). 기존 `gh api` 전송·`git/trees` 유휴 동기화 최적화·SHA 낙관적 잠금 구조를 그대로 유지할 수 있다.
   - *검증 연결*: Phase 10.1 암호화/동기화 테스트, Phase 10.4 평문 미노출 회귀 테스트 및 M-15, M-16.
 - [x] **DC-16 — 복구 키 형식 및 클라우드 키 주입 계약 (2026-12-23 확정)**: 256-bit 암호학적 난수 마스터 키를 `dtk1_<base64url>` 형식의 1줄 복구 키(약 48자)로 생성한다. macOS 로컬은 Keychain(`security add-generic-password` / `find-generic-password`, service `io.daytrace.store-key`)에 자동 저장해 무입력 동작하고, Linux·클라우드 VM은 환경변수 `DAYTRACE_KEY`(우선) 또는 `$DAYTRACE_HOME/store.key`(`0600`) / `daytrace key unlock`으로 주입한다.
@@ -382,15 +382,23 @@ capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 �
     ```
   - 동기화 시작 시 `store.json`의 `key_fingerprint`를 로컬 키와 대조해, 잘못된 키로 접근하면 즉시 `key_mismatch` 오류를 반환하고 어떤 쓰기도 수행하지 않는다.
   - 기존 평문 v1 저장소(`manifest.json` 또는 `workstreams.json` 존재, `store.json` 미존재)를 감지하면 `store_version_mismatch`로 즉시 중단한다(평문·암호문 혼용 금지).
+  - `store.json` 옆에 v1 평문 파일이 다시 생긴 경우(구버전 클라이언트가 쓴 경우)도 트리 목록에서 발견 즉시 `store_version_mismatch`로 멈춘다.
+  - `store.json`은 빈 저장소에 **첫 암호문을 쓰기 직전**에 만든다. 올릴 것이 없으면 PUT은 0회다. 두 머신이 서로 다른 키로 동시에 시작하면 나중 쪽이 409/422 뒤 헤더를 다시 읽고 `key_mismatch`로 멈춘다.
+  - `store.json`만 지워지고 `.enc`가 남아 있으면 `manifest.enc` 또는 `catalog.enc`를 현재 키로 열어 본 뒤, 열릴 때만 헤더를 복구한다. 열리지 않으면 `key_mismatch`다.
+  - 빈 저장소를 새로 만나면 로컬 DB의 전송 영수증(`sent:`, `sentstat:`, `pulled:`, `archived:`)을 버리고 다시 올린다. 같은 이름으로 저장소를 지웠다 다시 만들면(v1 → v2 재시작) 예전 영수증 때문에 업로드가 생략될 수 있기 때문이다. 로컬 사본이 이미 정리된 대화는 다시 올릴 수 없으므로 그 영수증만 남긴다.
+- **평문 쓰기 차단**: `Remote.update`가 PUT 직전에 `store.json`이거나 `DT2E` 봉투인 `.enc` 파일인지 검사하고, 아니면 `plaintext_refused`로 거부한다. 호출하는 쪽의 실수와 무관한 마지막 방어선이다.
+- **오류 코드** (`--json`의 `error`, 종료 코드 1): `encryption_key_missing`(키 없음 또는 Keychain 잠김), `invalid_key`(형식 오류), `insecure_key_file`(`store.key` 권한), `key_mismatch`, `store_version_mismatch`, `decrypt_failed`(변조·손상), `plaintext_refused`. 키 오류로 멈춘 `sync`·`capture`도 기존 원격 장애와 같이 Outbox에 보류하고 종료 코드 1을 낸다.
 
 #### 키 저장 및 CLI (`src/core/keychain.ts`, `DC-16` 확정)
 - 키 해석 우선순위:
   1. `DAYTRACE_KEY` 환경변수 (클라우드 VM·CI·테스트용; 값 검증 실패 시 즉시 오류)
-  2. macOS Keychain (`security find-generic-password -s io.daytrace.store-key -a <store_repo> -w`; `launchd` 및 Claude Code 훅에서 사용자 로그인 세션 키체인으로 무입력 자동 접근)
-  3. 비-macOS 로컬 폴백: `$DAYTRACE_HOME/store.key` (`0600` 권한 검사; 그룹/타인 읽기 가능 시 거부)
+  2. macOS Keychain (`/usr/bin/security find-generic-password -s io.daytrace.store-key -a <store_repo> -w`; `launchd` 및 Claude Code 훅에서 사용자 로그인 세션 키체인으로 무입력 자동 접근). `<store_repo>`는 `key_fingerprint`와 같이 소문자로 맞춘다. 종료 코드 44만 "키 없음"이고, 잠김·거부·시간 초과는 "확인 불가"로 구분한다.
+  3. 비-macOS 로컬 폴백: `$DAYTRACE_HOME/store.key` (`0600` 권한 검사; 그룹/타인 읽기 가능 시 거부. POSIX 권한이 없는 Windows는 검사를 건너뛴다)
+- 저장할 때는 `security -i`의 **표준입력**으로 `add-generic-password` 명령을 넘긴다. `-w <키>`를 프로세스 인자로 주면 저장하는 동안 `ps`에 키가 보인다. 저장 후 다시 읽어 같은 값인지 확인한다.
+- `DAYTRACE_KEY`는 daytrace가 실행하는 `gh`와 AI CLI에 전달하지 않는다. 복구 키(`dtk1_…`) 문자열은 마스킹 규칙에 추가해, 에이전트 대화에 섞여도 로컬 캐시·DB·원격에 저장되지 않게 한다.
 - 키 관리 명령:
-  - `daytrace key init [--store OWNER/REPO]`: 32바이트 랜덤 키 생성 → 로컬 저장소(macOS Keychain 등)에 저장 → 표준출력으로 1줄 복구 키(`dtk1_...`)를 **최초 1회만** 표시하고 비밀번호 관리자 백업 안내.
-  - `daytrace key unlock [--store OWNER/REPO]`: stdin 또는 대화형 프롬프트(에코 비활성)로 복구 키를 받아 저장(명령행 인자로 키 전달 금지 — 셸 히스토리·`ps` 노출 방지).
+  - `daytrace key init [--store OWNER/REPO]`: 32바이트 랜덤 키 생성 → 로컬 저장소(macOS Keychain 등)에 저장 → 표준출력으로 1줄 복구 키(`dtk1_...`)를 **최초 1회만** 표시하고 비밀번호 관리자 백업 안내(안내문은 표준오류). 이미 키가 있거나, 원격 저장소가 다른 키로 초기화돼 있거나, Keychain을 확인할 수 없으면 덮어쓰지 않고 거부한다. `--json`에는 키 대신 `key export` 안내만 낸다.
+  - `daytrace key unlock [--store OWNER/REPO]`: stdin 또는 대화형 프롬프트(에코 비활성)로 복구 키를 받아 저장(명령행 인자로 키 전달 금지 — 셸 히스토리·`ps` 노출 방지. 거부 메시지에도 받은 인자를 되풀이하지 않는다). 원격에 접근할 수 있으면 저장 전에 `key_fingerprint`를 대조해 다른 키는 저장하지 않고, 접근할 수 없으면 저장한 뒤 미확인(`verified: false`)임을 알린다.
   - `daytrace key verify`: 현재 저장된 키와 원격 `store.json`의 `key_fingerprint` 일치 여부 확인(키 원문 출력 없음).
   - `daytrace key export`: 명시적 사용자 실행 시에만 복구 키 1줄 출력(`--json` 및 `doctor`에는 절대 포함하지 않음).
 - **평문 업로드 금지 불변식**: `sync`·`capture` 실행 시 키가 없거나 Keychain 잠금 상태면 원격 PUT을 일절 시도하지 않고, 이벤트를 로컬 Outbox에 보류하며 `encryption_key_missing` 경고를 반환한다.
@@ -407,10 +415,16 @@ capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 �
   │       └─ <YYYY-MM>.enc               # 암호화된 머신별·월별 Append-only 이벤트 JSONL
   ├─ blobs/
   │   └─ <hmac32(transcript_ref)>.enc    # 암호화된 Tier 2 정제 대화 (세션 ID·프로바이더명 완전 은닉)
-  └─ archives/
-      └─ <YYYY>/
-          └─ <hmac32(digest)>.enc        # 암호화된 2년 경과 연도별 아카이브
+  ├─ archives/
+  │   └─ <YYYY>/
+  │       └─ <hmac32(digest)>.enc        # 암호화된 2년 경과 연도별 아카이브
+  └─ config/
+      └─ <hmac32("config:" + 이름)>.enc   # `skill install --publish`를 명시했을 때만: 이동용 설정·스킬 사본
 ```
+
+- **`config/` 추가 이유 (2026-12-23 구현 중 확인)**: 기존 `skill install --publish`는 `config/settings.json`과 `skills/<agent>/SKILL.md`를 평문으로 올리고, `bootstrap`·`setup`이 이 설정을 읽었다. 그대로 두면 RQ-20과 M-16(`store.json` 외에는 `.enc`만 존재)에 어긋난다. 명시적 옵션인 기능은 유지하되 다른 페이로드와 같이 암호화한다. 원격 스킬은 번들 템플릿과 같을 때만 쓰였으므로 내려받지 않고 항상 번들 템플릿을 설치한다.
+- **페이로드 원문**: 봉투가 `gzip`을 맡으므로 대화 원문은 `.json.gz`가 아니라 JSON 바이트다. 아카이브 `digest`와 `gc`의 로컬·원격 비교도 이 JSON 바이트를 기준으로 한다.
+- **변경 판정**: IV가 매번 달라 암호문은 항상 달라진다. "변경 없음"은 복호화한 원문으로 판정하고, `pulled:` 영수증에는 실제로 쓴 암호문의 Git blob SHA를 기록한다. 검증을 마친 `store.json`의 SHA도 기억해 유휴 동기화의 요청 수를 늘리지 않는다.
 
 - **메타데이터 은닉**:
   - `gh api` PUT 커밋 메시지는 파일명을 넣지 않고 고정 문자열 `'Sync'`만 사용한다(커밋 히스토리에서도 파일·레포·머신 정보 노출 차단).

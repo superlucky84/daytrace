@@ -18,7 +18,7 @@ import { dailyMaintenance } from './retention.js';
 import { readPortable } from './skills/install.js';
 import { DaytraceStore } from './store/db.js';
 import { Remote } from './sync/gh-api.js';
-import { sync } from './sync/engine.js';
+import { sync, SyncError } from './sync/engine.js';
 
 /** A user-facing error with a stable `--json` error code. */
 export class CliError extends Error {
@@ -281,6 +281,7 @@ export async function runCapture(
           ok: false,
           trigger,
           error: String(error instanceof Error ? error.message : error),
+          code: error instanceof SyncError ? error.code : undefined,
           outbox: store.listOutbox().length,
           repos: repos.length,
         });

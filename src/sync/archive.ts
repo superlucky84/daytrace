@@ -1,14 +1,13 @@
 import { createHash } from 'node:crypto';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { gunzipSync } from 'node:zlib';
 import type { DistilledTranscript } from '../collectors/agents/distiller.js';
 import type { SessionRef } from '../core/types.js';
-import type { Remote } from './gh-api.js';
+import type { Vault } from './vault.js';
 
 export const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-function unpack(data: Buffer) {
-  return JSON.parse(gunzipSync(data, { maxOutputLength: 32 * 1024 ** 2 }).toString());
-}
+/** JSON bytes of a local `.json.gz` copy. The store holds these bytes inside its own envelope. */
+export const unpackCopy = (gz: Buffer) => gunzipSync(gz, { maxOutputLength: 32 * 1024 ** 2 });
 
 function validate(value: DistilledTranscript, session: SessionRef): DistilledTranscript {
   if (
@@ -21,14 +20,14 @@ function validate(value: DistilledTranscript, session: SessionRef): DistilledTra
   return value;
 }
 
-export function decode(data: Buffer, session: SessionRef) {
-  return validate(unpack(data), session);
+export function decode(json: Buffer, session: SessionRef) {
+  return validate(JSON.parse(json.toString()), session);
 }
 
 // The original ref stays stable for every event and catalog replica. Only one
 // indirection is allowed and the destination is derived from validated fields.
-export function resolveArchive(remote: Remote, bytes: Buffer, session: SessionRef) {
-  const marker = unpack(bytes);
+export function resolveArchive(vault: Vault, bytes: Buffer, session: SessionRef) {
+  const marker = JSON.parse(bytes.toString());
   if (marker.archive_version === undefined)
     return { data: bytes, value: validate(marker, session), archived: false };
   if (
@@ -39,22 +38,22 @@ export function resolveArchive(remote: Remote, bytes: Buffer, session: SessionRe
     marker.provider !== session.provider
   )
     throw new Error('Invalid archive pointer');
-  const data = remote.read('archives/' + marker.year + '/' + marker.digest + '.json.gz')?.data;
+  const data = vault.read(vault.archivePath(marker.year, marker.digest));
   if (!data || digest(data) !== marker.digest) throw new Error('Missing or corrupt yearly archive');
   return { data, value: decode(data, session), archived: true };
 }
 
-export function archiveRemote(remote: Remote, ref: string, session: SessionRef, source: Buffer) {
+export function archiveRemote(vault: Vault, ref: string, session: SessionRef, source: Buffer) {
   const value = decode(source, session);
   const year = new Date(value.updated_at).toISOString().slice(0, 4);
   const hash = digest(source);
-  const dest = 'archives/' + year + '/' + hash + '.json.gz';
-  remote.update(dest, (old) => {
+  const dest = vault.archivePath(year, hash);
+  vault.update(dest, (old) => {
     if (old && !old.equals(source)) throw new Error('Archive collision: ' + dest);
     return source;
   });
-  if (!remote.read(dest)?.data.equals(source)) throw new Error('Archive verification failed: ' + dest);
-  const marker = gzipSync(
+  if (!vault.read(dest)?.equals(source)) throw new Error('Archive verification failed: ' + dest);
+  const marker = Buffer.from(
     JSON.stringify({
       archive_version: 1,
       year,
@@ -64,5 +63,5 @@ export function archiveRemote(remote: Remote, ref: string, session: SessionRef, 
     }),
   );
   // A concurrent writer must win, including on a 409/422 retry.
-  return remote.update(ref, (old) => (old?.equals(source) ? marker : undefined));
+  return vault.update(vault.transcriptPath(ref), (old) => (old?.equals(source) ? marker : undefined)).changed;
 }

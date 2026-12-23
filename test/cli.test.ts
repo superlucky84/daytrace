@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { readPackageVersion, runCli } from '../src/index.js';
+import { guarded } from './support/env.js';
 
 function captureCli(argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   let stdout = '';
@@ -87,7 +88,7 @@ esac
     JSON.parse(
       execFileSync(process.execPath, [path.resolve('bin/daytrace.js'), ...args, '--json'], {
         encoding: 'utf8',
-        env: { HOME: dir, DAYTRACE_HOME: dir, PATH: dir + path.delimiter + process.env.PATH },
+        env: guarded({ HOME: dir, DAYTRACE_HOME: dir, PATH: dir + path.delimiter + process.env.PATH }),
       }),
     );
   assert.equal(run('init', '--root', dir, '--profile', 'work').workspaces[0].profile, 'work');

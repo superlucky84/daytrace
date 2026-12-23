@@ -9,6 +9,7 @@ import { query } from '../src/ai/commands.js';
 import { MAX_PROMPT, provider, TOP_K } from '../src/ai/provider.js';
 import { cluster, DAY, queueSummary, recall, summarize } from '../src/ai/pipeline.js';
 import { plist, manageLaunchAgent } from '../src/skills/schedule.js';
+import { guarded } from './support/env.js';
 
 function fixture(t: TestContext) {
   const store = new DaytraceStore();
@@ -175,12 +176,12 @@ esac
     const res = spawnSync(process.execPath, [cli, ...args, '--json'], {
       encoding: 'utf8',
       cwd: repo,
-      env: {
+      env: guarded({
         HOME: dir,
         PATH: dir + ':' + process.env.PATH,
         DAYTRACE_ENV: 'cloud',
         DAYTRACE_HOME: path.join(dir, 'data'),
-      },
+      }),
     });
     assert.equal(res.status, status, res.stdout + res.stderr);
     return JSON.parse(res.stdout);
@@ -246,6 +247,9 @@ echo '{"index":0}'
 
 it('registers, replaces and removes launchd jobs without a resident daemon', (t) => {
   const { dir } = fixture(t);
+  const oldHome = process.env.DAYTRACE_HOME;
+  process.env.DAYTRACE_HOME = path.join(dir, 'data');
+  t.after(() => (oldHome === undefined ? delete process.env.DAYTRACE_HOME : (process.env.DAYTRACE_HOME = oldHome)));
   const calls: string[] = [];
   let active = false;
   const fake = (...args: string[]) => {
@@ -358,7 +362,7 @@ it('records safe AI diagnostics and applies changed root policy to CLI reports',
     JSON.parse(
       execFileSync(process.execPath, ['bin/daytrace.js', cmd, '--json'], {
         encoding: 'utf8',
-        env: { HOME: dir, DAYTRACE_HOME: home, PATH: dir, DAYTRACE_ENV: 'local' },
+        env: guarded({ HOME: dir, DAYTRACE_HOME: home, PATH: dir, DAYTRACE_ENV: 'local' }),
       }),
     );
   cfg('local-only');
@@ -367,7 +371,7 @@ it('records safe AI diagnostics and applies changed root policy to CLI reports',
   assert.deepEqual(run('brief').ai_fallbacks, ['cli_missing']);
   const status = spawnSync(process.execPath, ['bin/daytrace.js', 'doctor', '--json'], {
     encoding: 'utf8',
-    env: { HOME: dir, DAYTRACE_HOME: home, PATH: dir },
+    env: guarded({ HOME: dir, DAYTRACE_HOME: home, PATH: dir }),
   });
   assert.equal(JSON.parse(status.stdout).last_ai_fallback.reason, 'cli_missing');
 });

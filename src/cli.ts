@@ -5,9 +5,11 @@ import { compact, stats, retain } from './retention.js';
 import { provider } from './ai/provider.js';
 import { query } from './ai/commands.js';
 import { intervalSeconds, schedule } from './skills/schedule.js';
-import { installSkills } from './skills/install.js';
-import { Remote } from './sync/gh-api.js';
-import { showTranscript, sync, pullContext } from './sync/engine.js';
+import { installSkills, publishedSettings } from './skills/install.js';
+import { StoreError } from './core/crypto.js';
+import { keyStatus, readSecretLine, runKey } from './key.js';
+import { showTranscript, sync, SyncError, pullContext, pullTranscripts } from './sync/engine.js';
+import { openVault, storeSchema } from './sync/vault.js';
 import { defaultClaudeRoot } from './collectors/agents/claude.js';
 import { defaultCodexHome } from './collectors/agents/codex.js';
 import { defaultAntigravityRoots } from './collectors/agents/antigravity.js';
@@ -19,7 +21,7 @@ export { readPackageVersion };
 import { detectEnvKind, resolveDaytraceHome, resolveDaytracePaths, resolveOrCreateMachineId } from './core/paths.js';
 import { appendLog, hookStatus, installClaudeHooks, requestCapture, rotateLog, runCaptureWorker } from './skills/hooks.js';
 import { scheduleStatus } from './skills/schedule.js';
-import { CLOUD_HINT, runCloudInit, runSetup, type SetupResult } from './setup.js';
+import { CLOUD_HINT, CLOUD_KEY_HINT, runCloudInit, runSetup, type SetupResult } from './setup.js';
 import type { DaytraceConfig, WorkspaceRootConfig } from './core/types.js';
 import {
   CliError,
@@ -35,6 +37,8 @@ import { DaytraceStore } from './store/db.js';
 export interface CliIo {
   stdout: (chunk: string) => void;
   stderr: (chunk: string) => void;
+  /** Reads the recovery key for `key unlock`. */
+  readSecret?: (prompt: string) => Promise<string>;
 }
 
 const DEFAULT_IO: CliIo = {
@@ -57,6 +61,7 @@ const ALL_COMMANDS = [
   'bootstrap',
   'capture',
   'schedule',
+  'key',
   ...MAINTENANCE,
   ...MEMORY,
 ];
@@ -88,6 +93,12 @@ export function formatHelp(version: string): string {
     '  hook stop|session-end  Called by Claude Code hooks; queues a background capture',
     '  hook install        Reinstall the Claude Code hooks only',
     '',
+    'Encryption key (everything uploaded is encrypted on this computer first):',
+    '  key init [--store owner/repo]    First computer: create the key and show its recovery key once',
+    '  key unlock [--store owner/repo]  Other computers: enter the recovery key (prompt or stdin, never an argument)',
+    '  key verify | key export          Check the key against the store | print the recovery key again',
+    '                      Cloud environments: set the DAYTRACE_KEY variable instead.',
+    '',
     'Other commands:',
     '  agents help [--json]  Agent setup, recall, checkpoint and capture guide',
     '  scan [--root <dir>] [--profile personal|work] [--policy full|summary-only|local-only] [--gh-pr] [--no-agents]',
@@ -98,7 +109,7 @@ export function formatHelp(version: string): string {
     '  bootstrap --root DIR --capture [--no-agents] [--maintenance] [--schedule 10m]  Register and sync now, optionally repeat on macOS',
     '  skill install [--publish]  Install global skills, optionally save templates to the private store',
     '  doctor              Check gh auth, store repo access, agent logs, and outbox',
-    '  sync                Sync local events & catalog with <user>/daytrace-store',
+    '  sync [--with-transcripts [--days 30]]  Sync with <user>/daytrace-store; optionally restore recent conversations',
     '  show <id> --transcript  Read a session or the latest session in a workstream',
     '',
     '  capture [--root <dir>] [--related-root <dir>] [--no-agents] [--maintenance]',
@@ -124,6 +135,8 @@ export function formatHelp(version: string): string {
   ].join('\n');
 }
 
+const redactRecoveryKeys = (text: string) => text.replace(/dtk1_[A-Za-z0-9_-]+/g, 'dtk1_…');
+
 function emitError(
   io: CliIo,
   jsonMode: boolean,
@@ -131,10 +144,11 @@ function emitError(
   message: string,
   extra: Record<string, unknown> = {},
 ): number {
+  // An error may quote what the user typed; a recovery key must not reach logs that way.
   if (jsonMode) {
-    io.stdout(JSON.stringify({ ok: false, error: code, message, ...extra }) + '\n');
+    io.stdout(redactRecoveryKeys(JSON.stringify({ ok: false, error: code, message, ...extra })) + '\n');
   } else {
-    io.stderr(`daytrace: ${message}\n`);
+    io.stderr(redactRecoveryKeys(`daytrace: ${message}\n`));
   }
   return 1;
 }
@@ -200,6 +214,18 @@ async function handleHook(args: readonly string[], json: boolean, io: CliIo) {
   return emitError(io, json, 'invalid_argument', 'Usage: daytrace hook stop|session-end|run|install');
 }
 
+async function handleKey(args: readonly string[], json: boolean, io: CliIo) {
+  const result = await runKey(args, json, io.readSecret ?? readSecretLine);
+  if (json) {
+    io.stdout(JSON.stringify({ ok: true, ...result.data }) + '\n');
+    return 0;
+  }
+  if (result.secret) io.stdout(result.secret + '\n');
+  // Guidance goes to stderr so `key export | pbcopy` copies only the key.
+  for (const line of result.notes) (result.secret ? io.stderr : io.stdout)(line + '\n');
+  return 0;
+}
+
 async function handleRemote(command: string, args: readonly string[], json: boolean, io: CliIo) {
   const paths = resolveDaytracePaths();
   const existing: Partial<DaytraceConfig> = fs.existsSync(paths.configPath)
@@ -216,7 +242,7 @@ async function handleRemote(command: string, args: readonly string[], json: bool
     skill: [[], ['--publish', '--json'], 1],
     schedule: [['--interval'], ['--maintenance', '--json'], 1],
     doctor: [[], ['--json'], 0],
-    sync: [[], ['--json'], 0],
+    sync: [['--days'], ['--with-transcripts', '--json'], 0],
   };
   const rule = allowed[command] ?? (command === 'show' && args.includes('--transcript') ? [[], ['--transcript', '--json'], 1] : undefined);
   const unknown = rule && unknownOption(args, ...rule);
@@ -247,7 +273,7 @@ async function handleRemote(command: string, args: readonly string[], json: bool
     if (publish) remote.connect(expected);
     return print({
       repo: expected,
-      installed: installSkills(expected, account, publish ? remote : undefined, publish),
+      installed: installSkills(expected, account, publish ? openVault(remote) : undefined),
       publish,
     });
   }
@@ -362,21 +388,21 @@ async function handleRemote(command: string, args: readonly string[], json: bool
       config.store_repo = info.repo;
       save();
       if (command === 'bootstrap') {
-        const saved = remote.read('config/settings.json');
-        if (saved) {
-          const settings = JSON.parse(saved.data.toString());
-          if (settings.schema_version !== 1 || settings.store_repo !== info.repo)
-            throw new Error('Remote settings do not match the configured store');
-          // A downloaded file may never select an unrelated local credential.
-          if (!account && settings.store_account === info.login) config.store_account = info.login;
-        }
         config.fixed_store = true;
         save();
-        const installed = installSkills(info.repo, config.store_account, remote);
+        // Skills need no key, so a missing key still leaves the agent with its instructions.
+        let installed = installSkills(info.repo, config.store_account);
+        const vault = openVault(remote);
+        // A downloaded file may never select an unrelated local credential.
+        if (!account && publishedSettings(vault)?.store_account === info.login) {
+          config.store_account = info.login;
+          save();
+          installed = installSkills(info.repo, config.store_account);
+        }
         const store = new DaytraceStore(paths.dbPath);
         let pulled;
         try {
-          pulled = pullContext(store, remote);
+          pulled = pullContext(store, remote, vault);
         } finally {
           store.close();
         }
@@ -397,7 +423,10 @@ async function handleRemote(command: string, args: readonly string[], json: bool
       }
       return print({ ...info, workspaces: config.workspaces });
     } catch (err) {
-      throw new Error('Workspace saved locally. ' + (remote.repo || 'gh') + ': ' + String(err));
+      const message = 'Workspace saved locally. ' + (remote.repo || 'gh') + ': ';
+      if (err instanceof StoreError) throw new CliError(err.code, message + err.message);
+      if (err instanceof SyncError && err.code) throw new CliError(err.code, message + err.message);
+      throw new Error(message + String(err));
     }
   }
   const store = new DaytraceStore(paths.dbPath);
@@ -459,20 +488,26 @@ async function handleRemote(command: string, args: readonly string[], json: bool
         last_ai_fallback: last ? JSON.parse(String(last.value)) : null,
         logs,
         outbox: store.listOutbox().length,
+        ...(expected ? keyStatus(expected) : { key_configured: false, key_source: null }),
+        store_schema: null as number | null,
       };
       try {
         const info = remote.connect(expected);
         if (info.permissions?.push === false) throw new Error('No push permission');
+        if (!expected) Object.assign(diagnostics, keyStatus(info.repo));
+        diagnostics.store_schema = storeSchema(remote);
+        openVault(remote);
         return print({ ...info, ...diagnostics });
       } catch (err) {
-        const hint = env === 'cloud' ? CLOUD_HINT : undefined;
+        const code = err instanceof StoreError ? err.code : undefined;
+        const hint = env === 'cloud' ? (code ? CLOUD_KEY_HINT : CLOUD_HINT) : undefined;
         return emitError(
           io,
           json,
-          'remote_unavailable',
+          code ?? 'remote_unavailable',
           (remote.repo || existing.store_repo || 'gh') +
             ': ' +
-            String(err) +
+            (code ? (err as Error).message : String(err)) +
             (hint ? ' ' + hint : '') +
             ' ' +
             (json ? '' : JSON.stringify(diagnostics)),
@@ -481,17 +516,23 @@ async function handleRemote(command: string, args: readonly string[], json: bool
       }
     }
     if (command === 'sync') {
-      return print(
-        sync(
-          store,
-          resolveOrCreateMachineId(paths),
-          paths.transcriptCacheDir,
-          expected,
-          remote,
-          new Date(),
-          existing.workspaces,
-        ),
+      const days = parseFlagValues(args, '--days');
+      const restore = args.includes('--with-transcripts');
+      if (days.error || (days.values.length && !restore) || !/^[1-9]\d{0,4}$/.test(days.values[0] ?? '30'))
+        throw new CliError('invalid_argument', days.error ?? 'Usage: daytrace sync --with-transcripts [--days N]');
+      const result = sync(
+        store,
+        resolveOrCreateMachineId(paths),
+        paths.transcriptCacheDir,
+        expected,
+        remote,
+        new Date(),
+        existing.workspaces,
       );
+      const transcripts = restore
+        ? pullTranscripts(store, paths.transcriptCacheDir, remote, Number(days.values[0] ?? 30))
+        : undefined;
+      return print({ ...result, transcripts });
     }
     const id = args.find((a) => !a.startsWith('-'));
     if (!id) throw new Error('Usage: daytrace show <id> --transcript');
@@ -568,6 +609,8 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
       }
     }
 
+    if (firstPositional === 'key') return await handleKey(argv.filter((arg) => arg !== 'key'), jsonMode, io);
+
     if (MAINTENANCE.includes(firstPositional)) {
       const args = argv.filter((_, i) => i !== argv.indexOf(firstPositional));
       const canPreview = firstPositional === 'gc' || firstPositional === 'archive';
@@ -595,6 +638,9 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return emitError(io, jsonMode, 'runtime_error', message);
+    if (err instanceof CliError) return emitError(io, jsonMode, err.code, message, err.extra);
+    if (err instanceof SyncError && err.code)
+      return emitError(io, jsonMode, err.code, message, { outbox: err.outbox });
+    return emitError(io, jsonMode, err instanceof StoreError ? err.code : 'runtime_error', message);
   }
 }

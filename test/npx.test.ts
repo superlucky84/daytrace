@@ -6,17 +6,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { it } from 'node:test';
 import { promisify } from 'node:util';
+import { guarded } from './support/env.js';
 
 it('bootstraps three version-pinned skills from a clean npx cache without a global CLI', async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'daytrace-npx-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const env = {
+  const env = guarded({
     HOME: home,
     PATH: path.dirname(process.execPath) + path.delimiter + '/usr/bin:/bin',
     npm_config_cache: path.join(home, 'cache'),
     npm_config_audit: 'false',
     npm_config_update_notifier: 'false',
-  };
+  });
   const packed = JSON.parse(
     execFileSync('npm', ['pack', '--ignore-scripts', '--offline', '--json', '--pack-destination', home], {
       env: { ...env, npm_config_cache: path.join(home, 'pack-cache') },

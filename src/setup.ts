@@ -8,11 +8,15 @@ import { stricter } from './core/policy.js';
 import { detectEnvKind, resolveDaytracePaths, resolveOrCreateMachineId } from './core/paths.js';
 import type { DaytraceConfig, WorkspaceProfile, WorkspaceRootConfig } from './core/types.js';
 import { installClaudeHooks } from './skills/hooks.js';
-import { installSkills } from './skills/install.js';
+import { installSkills, publishedSettings } from './skills/install.js';
 import { intervalSeconds, schedule } from './skills/schedule.js';
 import { DaytraceStore } from './store/db.js';
-import { pullContext } from './sync/engine.js';
+import { StoreError } from './core/crypto.js';
+import { KEY_HELP } from './core/keychain.js';
+import { keyStatus } from './key.js';
+import { pullContext, SyncError } from './sync/engine.js';
 import type { Remote } from './sync/gh-api.js';
+import { openVault } from './sync/vault.js';
 
 export const SETUP_VALUE_FLAGS = ['--store', '--store-account', '--personal', '--every', '--ai-provider'];
 export const SETUP_FLAGS = [
@@ -94,15 +98,11 @@ function bindStore(existing: Partial<DaytraceConfig>, args: readonly string[]) {
 /** Connect and pull shared context. Remote settings never pick a different store. */
 function connectAndPull(remote: Remote, expected: string, homeDb: string, create = false) {
   const info = remote.connect(expected, create);
-  const saved = remote.read('config/settings.json');
-  if (saved) {
-    const settings = JSON.parse(saved.data.toString());
-    if (settings.schema_version !== 1 || settings.store_repo !== info.repo)
-      throw new Error('Remote settings do not match the configured store');
-  }
+  const vault = openVault(remote);
+  publishedSettings(vault);
   const store = new DaytraceStore(homeDb);
   try {
-    return { info, pulled: pullContext(store, remote) };
+    return { info, pulled: pullContext(store, remote, vault), store_schema: vault.empty ? null : 2 };
   } finally {
     store.close();
   }
@@ -185,6 +185,11 @@ export async function runSetup(args: readonly string[]): Promise<SetupResult> {
   }
 
   let error: string | undefined;
+  let code = 'remote_unavailable';
+  const failed = (err: unknown) => {
+    if (err instanceof StoreError || (err instanceof SyncError && err.code)) code = String(err.code);
+    return String(err instanceof Error ? err.message : err);
+  };
   let connected: ReturnType<typeof connectAndPull> | undefined;
   if (!offline) {
     try {
@@ -194,9 +199,10 @@ export async function runSetup(args: readonly string[]): Promise<SetupResult> {
         saveConfig(paths.configPath, config);
       }
     } catch (err) {
-      error = (remote.repo || expected) + ': ' + String(err instanceof Error ? err.message : err);
+      error = (remote.repo || expected) + ': ' + failed(err);
     }
   }
+  const key = keyStatus(expected);
 
   // Remote trouble still indexes locally, so recall works and the next capture uploads.
   const upload = !offline && !error;
@@ -207,7 +213,7 @@ export async function runSetup(args: readonly string[]): Promise<SetupResult> {
     warnings.push(...outcome.warnings);
     capture = captureSummary(outcome);
   } catch (err) {
-    const message = 'First capture failed: ' + String(err instanceof Error ? err.message : err);
+    const message = 'First capture failed: ' + (error ? String(err instanceof Error ? err.message : err) : failed(err));
     if (error) warnings.push(message);
     else error = message;
   }
@@ -237,11 +243,13 @@ export async function runSetup(args: readonly string[]): Promise<SetupResult> {
     '  schedule: ' +
       (scheduled.installed ? 'every ' + scheduled.every + ', also after login' : String(scheduled.reason ?? scheduled.error ?? 'skipped')),
   );
+  human.push('  encryption key: ' + (key.key_source ?? key.key_error ?? 'not set. ' + KEY_HELP));
   if (capture) human.push('  first capture: ' + capture.repos.length + ' repo(s), ' + capture.sessions + ' session(s)');
   if (offline) human.push('  offline: indexed locally; the next capture uploads.');
+  const next = code === 'remote_unavailable' ? NEXT_STEP : KEY_NEXT_STEP;
   if (error) {
     human.push('  remote: ' + error);
-    human.push(NEXT_STEP);
+    human.push(next);
   } else human.push('Done. Check anytime with: daytrace doctor');
 
   return {
@@ -263,11 +271,16 @@ export async function runSetup(args: readonly string[]): Promise<SetupResult> {
       pulled: connected?.pulled,
       capture,
       offline,
-      ...(error ? { error: 'remote_unavailable', message: error, next: NEXT_STEP } : {}),
+      ...key,
+      store_schema: connected?.store_schema ?? null,
+      ...(error ? { error: code, message: error, next } : {}),
       warnings,
     },
   };
 }
+
+const KEY_NEXT_STEP =
+  'Local setup is done and nothing was uploaded. ' + KEY_HELP + ' Then the next automatic capture uploads; or run the same setup command again.';
 
 const NEXT_STEP =
   'Local setup is done (folders, skills, hooks, schedule). Fix GitHub access, then the next automatic capture uploads; or run the same setup command again to upload now.';
@@ -292,6 +305,9 @@ function cloudRoot(args: readonly string[]) {
 
 export const CLOUD_HINT =
   'If the store stays unreachable, add it to this cloud environment\'s repositories (for Claude Code on the web: the environment settings, Repositories) and start a new session.';
+
+export const CLOUD_KEY_HINT =
+  'Add DAYTRACE_KEY, the recovery key of this store, to the cloud environment variables and start a new session. Nothing is uploaded without it.';
 
 /**
  * `cloud-init`: the environment setup script entry point. It never fails the
@@ -335,17 +351,19 @@ export async function runCloudInit(args: readonly string[]): Promise<SetupResult
     }
   }
   let connected: ReturnType<typeof connectAndPull> | undefined;
+  let hint: string | undefined;
   try {
     connected = connectAndPull(remote, expected, paths.dbPath);
   } catch (err) {
-    warnings.push(
-      'Context not pulled yet (' + String(err instanceof Error ? err.message : err) + '). ' + CLOUD_HINT,
-    );
+    hint = err instanceof StoreError ? CLOUD_KEY_HINT : CLOUD_HINT;
+    warnings.push('Context not pulled yet (' + String(err instanceof Error ? err.message : err) + '). ' + hint);
   }
+  const key = keyStatus(expected);
   const human = [
     'Daytrace cloud-init · store ' + expected + ' · root ' + root,
     '  skills: ' + skills.length + ' installed',
     '  Claude Code hooks: ' + (hooks.installed ? 'installed' : 'not installed'),
+    '  encryption key: ' + (key.key_source ?? 'not set'),
     connected ? '  pulled shared context' : '  pull pending; sessions retry automatically',
   ];
   return {
@@ -362,8 +380,10 @@ export async function runCloudInit(args: readonly string[]): Promise<SetupResult
       installed: skills,
       hooks,
       pulled: connected?.pulled,
+      ...key,
+      store_schema: connected?.store_schema ?? null,
       warnings,
-      hint: connected ? undefined : CLOUD_HINT,
+      hint,
     },
   };
 }

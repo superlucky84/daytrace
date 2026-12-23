@@ -8,6 +8,7 @@ import { DaytraceStore, mergeWorkstream, scanGitRepo, type Workstream } from '..
 import { query } from '../src/ai/commands.js';
 import { sync } from '../src/sync/engine.js';
 import { GhError, Remote, type Transport } from '../src/sync/gh-api.js';
+import { codec } from './support/store.js';
 
 function git(cwd: string, ...args: string[]) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -155,7 +156,7 @@ it('drops prompts and file paths from restricted syncs but keeps commit subjects
     last_activity_at: Date.now(),
   });
   sync(store, 'mac-1', fs.mkdtempSync(path.join(os.tmpdir(), 'dt-c-')), 'demo/store', new Remote(gh, 'demo/store'));
-  const catalog = files.get('workstreams.json')!.toString();
+  const catalog = codec().text(files, 'workstreams.json');
   assert.match(catalog, /fix: retry billing/);
   assert.doesNotMatch(catalog, /secret-plan|confidential customer/);
 });

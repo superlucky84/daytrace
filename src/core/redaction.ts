@@ -4,6 +4,11 @@ interface RedactionRule {
 }
 
 const REDACTION_RULES: readonly RedactionRule[] = [
+  // Daytrace recovery keys: an agent session may print or paste one.
+  {
+    pattern: /\bdtk1_[A-Za-z0-9_-]{16,}/g,
+    replacement: '[REDACTED_DAYTRACE_KEY]',
+  },
   // GitHub fine-grained & classic tokens
   {
     pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,

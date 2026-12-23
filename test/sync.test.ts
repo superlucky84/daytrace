@@ -3,6 +3,7 @@ import { it, type TestContext } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import {
   DaytraceStore,
   Remote,
@@ -14,6 +15,12 @@ import {
   type Transport,
   type SyncPolicy,
 } from '../src/index.js';
+import { Vault } from '../src/sync/vault.js';
+import { parseRecoveryKey } from '../src/core/crypto.js';
+import { TEST_KEY } from './support/env.js';
+import { codec } from './support/store.js';
+
+const { at, sealAt, openAt, text, all } = codec();
 
 const now = new Date('2026-01-04T00:00:00Z');
 const repo = 'demo/daytrace-store';
@@ -37,7 +44,7 @@ function fake() {
     if (endpoint.includes('/git/blobs/'))
       return JSON.stringify({ content: files.get('big')!.toString('base64') });
     const file = endpoint.split('/contents/')[1]!;
-    if (file === 'events') return JSON.stringify([{ name: 'cloud', type: 'dir' }]);
+    if (file === 'events') return JSON.stringify([{ name: at('events/cloud/2026-01.jsonl').split('/')[1], type: 'dir' }]);
     const data = files.get(file);
     const sha = data ? String(data.length) : undefined;
     if (input) {
@@ -46,7 +53,7 @@ function fake() {
       assert.equal(body.sha, sha);
       const code = state.conflicts.shift();
       if (code) {
-        files.set(file, Buffer.from((data?.toString() ?? '') + 'race'));
+        files.set(file, sealAt(file, (data ? openAt(file, data) : '') + 'race'));
         throw new GhError(code, 'conflict');
       }
       files.set(file, Buffer.from(body.content, 'base64'));
@@ -121,14 +128,17 @@ it('requires creation consent, private visibility and matching account', () => {
   assert.throws(() => remote.connect(), /non-private/);
 });
 
-it('uses blobs for large files and remerges after 422 and 409', () => {
+it('uses blobs for large files and remerges decrypted content after 422 and 409', () => {
   const { remote, state, files } = fake();
   remote.connect();
   files.set('big', Buffer.alloc(1048577));
   assert.equal(remote.read('big')?.data.length, 1048577);
+  files.delete('big');
+  const vault = new Vault(remote, parseRecoveryKey(TEST_KEY));
+  vault.update('first.enc', () => Buffer.from('creates the header'));
   state.conflicts = [422, 409];
-  remote.update('x', (old) => Buffer.from((old?.toString() ?? '') + 'local'));
-  assert.equal(files.get('x')?.toString(), 'raceracelocal');
+  vault.update('x.enc', (old) => Buffer.from((old?.toString() ?? '') + 'local'));
+  assert.equal(openAt('x.enc', files.get('x.enc')!), 'raceracelocal');
 });
 
 it('filters policies, syncs both tiers, pulls three months and lazy fetches one archive once', (t) => {
@@ -141,24 +151,20 @@ it('filters policies, syncs both tiers, pulls three months and lazy fetches one 
   const push = () => sync(a.store, 'cloud', a.cache, repo, remote, now);
   assert.equal(push().writes, 4);
   assert.equal(push().writes, 0);
-  const json = [...files]
-    .filter(([k]) => !k.endsWith('.gz'))
-    .map(([, v]) => v.toString())
-    .join('');
-  assert.doesNotMatch(json, /ghp_|hidden|sensitive-work|codex-work/);
-  assert.match(json, /work/);
+  assert.doesNotMatch(all(files), /ghp_|hidden|sensitive-work|codex-work/);
+  assert.match(all(files), /work/);
   assert.deepEqual(
-    [...files.keys()].filter((k) => k.endsWith('.gz')),
-    [ref],
+    [...files.keys()].filter((k) => k.startsWith('blobs/')),
+    [at(ref)],
   );
   calls.length = 0;
   assert.equal(sync(b.store, 'local', b.cache, repo, remote, now).pulled, 2);
-  assert.equal(calls.filter((c) => c.includes('transcripts/')).length, 0);
+  assert.equal(calls.filter((c) => c.includes('blobs/')).length, 0);
   assert.ok(calls.some((c) => c.includes('2025-11')));
   assert.ok(!calls.some((c) => c.includes('2025-10')));
   assert.equal(showTranscript(b.store, b.cache, 'personal', () => remote).turns.length, 1);
   showTranscript(b.store, b.cache, 'personal', () => assert.fail('cache missed'));
-  assert.equal(calls.filter((c) => c.includes('transcripts/')).length, 1);
+  assert.equal(calls.filter((c) => c.includes('contents/blobs/')).length, 1);
 });
 
 for (const status of [401, 403, 404, 0]) {
@@ -176,10 +182,10 @@ for (const status of [401, 403, 404, 0]) {
     store.setRepoPolicy({ repo_id: 'restricted', profile: 'work', policy: 'local-only', updated_at: 2 });
     state.status = -1;
     assert.equal(run().outbox, 0);
-    assert.ok(files.has(keep));
+    assert.ok(files.has(at(keep)));
     assert.deepEqual(fs.readdirSync(path.join(cache, 'outbox')), []);
     assert.equal(run().writes, 0);
-    assert.doesNotMatch([...files].join(''), /restricted/);
+    assert.doesNotMatch(all(files), /restricted/);
   });
 }
 
@@ -203,8 +209,8 @@ it('scoped capture excludes unrelated events, catalogs and archives', (t) => {
   add('selected', 'full');
   add('outside', 'full');
   sync(store, 'cloud', cache, repo, remote, now, [], new Set(['selected']));
-  assert.ok(files.has('transcripts/codex-selected.json.gz'));
-  assert.doesNotMatch([...files].join(''), /outside/);
+  assert.ok(files.has(at('transcripts/codex-selected.json.gz')));
+  assert.doesNotMatch(all(files), /outside/);
 });
 
 it('capture --no-agents does not upload existing session records', (t) => {
@@ -276,7 +282,7 @@ it('keeps outstanding events and catalog when only another repo succeeds', (t) =
   assert.throws(() => run('A'));
   state.status = -1;
   assert.equal(run('B').outbox, 3);
-  assert.doesNotMatch(files.get('workstreams.json')!.toString(), /codex-A/);
+  assert.doesNotMatch(text(files, 'workstreams.json'), /codex-A/);
   assert.equal(run('A').outbox, 0);
 });
 it('keeps independent checkpoints when skipping agent-derived fields', (t) => {
@@ -295,8 +301,8 @@ it('keeps independent checkpoints when skipping agent-derived fields', (t) => {
     }),
   ]);
   sync(store, 'cloud', cache, repo, remote, now, [], new Set(['r']), true);
-  assert.match(files.get('workstreams.json')!.toString(), /approved note/);
-  assert.doesNotMatch(files.get('workstreams.json')!.toString(), /codex/);
+  assert.match(text(files, 'workstreams.json'), /approved note/);
+  assert.doesNotMatch(text(files, 'workstreams.json'), /codex/);
 });
 
 import { retain, compact, stats, dailyMaintenance } from '../src/retention.js';
@@ -310,22 +316,25 @@ it('previews, archives, evicts, syncs and restores the same session across machi
     file = path.join(cache, path.basename(ref));
   const push = () => sync(store, 'cloud', cache, repo, remote, now);
   push();
-  const original = files.get(ref)!;
+  const original = files.get(at(ref))!;
   fs.utimesSync(file, now, now);
   const run = (action: 'archive' | 'gc', dry = false) =>
     retain(store, cache, remote, repo, action, dry, future);
   assert.equal(run('archive', true).eligible, 1);
-  assert.deepEqual(files.get(ref), original);
+  assert.deepEqual(files.get(at(ref)), original);
   assert.equal(run('archive').changed, 1);
   const dest = [...files.keys()].find((k) => k.startsWith('archives/2026/'))!;
-  assert.deepEqual(files.get(dest), original);
+  const archived = files.get(dest)!;
+  assert.equal(openAt(dest, archived), openAt(at(ref), original));
   assert.equal(run('archive').changed, 0);
   assert.equal(run('gc', true).eligible, 1);
   assert.ok(fs.existsSync(file));
   files.set(dest, Buffer.from('broken'));
+  assert.throws(() => run('gc'), /decrypt_failed/);
+  files.set(dest, sealAt(dest, '{}'));
   assert.throws(() => run('gc'), /corrupt/);
   assert.ok(fs.existsSync(file));
-  files.set(dest, original);
+  files.set(dest, archived);
   assert.equal(run('gc').changed, 1);
   assert.ok(!fs.existsSync(file));
   assert.equal(push().writes, 0);
@@ -354,8 +363,9 @@ it('protects restricted, recent, missing, different and pending copies', (t) => 
     retry_count: 1,
   });
   store.db.prepare('INSERT INTO meta VALUES (?,?)').run('summary:' + refs[1], '{}');
-  files.delete(refs[2]!);
-  fs.appendFileSync(file(3), 'different');
+  files.delete(at(refs[2]!));
+  const edited = gunzipSync(fs.readFileSync(file(3))).toString().replace('private discussion', 'edited here');
+  fs.writeFileSync(file(3), gzipSync(edited));
   fs.utimesSync(file(3), now, now);
   fs.utimesSync(file(4), new Date(future), new Date(future));
   store.db.prepare('INSERT INTO meta VALUES (?,?)').run('viewed:' + refs[5], String(future));
@@ -391,12 +401,11 @@ it('preserves concurrent remote edits and rejects an unexpected store', (t) => {
   sync(store, 'cloud', cache, repo, remote, now);
   const run = () => retain(store, cache, remote, repo, 'archive', false, future);
   assert.throws(() => retain(store, cache, remote, 'other/store', 'archive', false, future), /bound/);
-  const original = files.get(ref)!;
+  const original = files.get(at(ref))!;
   state.conflicts = [0, 409];
   assert.equal(run().skipped.conflict, 1);
-  assert.notDeepEqual(files.get(ref), original);
-  assert.ok(files.get(ref)?.toString().endsWith('race'));
-  files.set(ref, original);
+  assert.ok(text(files, ref).endsWith('race'));
+  files.set(at(ref), original);
   assert.equal(run().changed, 1);
 });
 
@@ -533,12 +542,12 @@ it('links Git evidence for three providers and uploads sessions across approved 
   ]);
   const { remote, files } = fake();
   sync(store, 'cloud', cache, repo, remote, now, roots, allowedRepos, false, related.scope);
-  const exported = [...files].join('');
+  const exported = all(files);
   // Checkpoints and sessions of the peer repository itself still stay out of the start's capture.
   assert.doesNotMatch(exported, /private-note|demo\/other|sensitive-|elsewhere/);
-  assert.ok([...files.keys()].some((name) => name.startsWith('transcripts/')));
+  assert.ok([...files.keys()].some((name) => name.startsWith('blobs/')));
   assert.match(exported, /agent_session/);
-  const catalog = files.get('workstreams.json')!.toString();
+  const catalog = text(files, 'workstreams.json');
   for (const key of related.scope.links) {
     assert.ok(catalog.includes(key));
     const card = store.getWorkstream(key)!;
@@ -548,7 +557,7 @@ it('links Git evidence for three providers and uploads sessions across approved 
     assert.match(card.summary, /update state-ref/);
     assert.ok(JSON.stringify(store.search('lithent')).includes(key));
   }
-  assert.match([...files].filter(([name]) => name.startsWith('events/')).join(''), /state-ref/);
+  assert.match(all(new Map([...files].filter(([name]) => name.startsWith('events/')))), /state-ref/);
 });
 
 it('limits explicit and automatic links to registered personal repositories', (t) => {
@@ -575,7 +584,7 @@ it('limits explicit and automatic links to registered personal repositories', (t
   assert.equal(related.scope.links.size, 1);
   const { remote, files } = fake();
   sync(store, 'cloud', cache, repo, remote, now, roots, allowedRepos, true, related.scope);
-  assert.match(files.get('workstreams.json')!.toString(), /ws-related-/);
+  assert.match(text(files, 'workstreams.json'), /ws-related-/);
 });
 
 it('ignores scratch, config and temp-clone paths but still blocks unregistered project checkouts', async (t) => {

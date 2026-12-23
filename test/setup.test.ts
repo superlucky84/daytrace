@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { it } from 'node:test';
 import { HOOK_MARKER, installClaudeHooks, runCaptureWorker } from '../src/skills/hooks.js';
+import { guarded } from './support/env.js';
+import { codec, readTree } from './support/store.js';
 
 // A filesystem-backed GitHub Contents API. Tree requests fail, so sync uses its fallback.
 const FAKE_GH = `#!/usr/bin/env node
@@ -41,7 +43,7 @@ function world(t: { after: (fn: () => void) => void }) {
   const home = path.join(dir, 'home');
   fs.mkdirSync(home);
   // Only what the CLI needs: never the agent session's own Claude settings or cloud markers.
-  const env: Record<string, string> = {
+  const env = guarded({
     HOME: home,
     PATH: bin + path.delimiter + process.env.PATH,
     DAYTRACE_HOME: path.join(home, 'data'),
@@ -50,7 +52,8 @@ function world(t: { after: (fn: () => void) => void }) {
     TEST_STORE: store,
     GH_TOKEN: 'company-token',
     GIT_CONFIG_NOSYSTEM: '1',
-  };
+    TEST_LAUNCHCTL: path.join(dir, 'launchctl.log'),
+  });
   const cli = path.resolve('bin/daytrace.js');
   const run = (args: string[], options: { cwd?: string; code?: number; env?: Record<string, string> } = {}) => {
     const result = spawnSync(process.execPath, [cli, ...args, '--json'], {
@@ -74,7 +77,15 @@ function world(t: { after: (fn: () => void) => void }) {
     return dest;
   };
   const settings = () => JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
-  return { dir, home, store, env, run, repo, settings };
+  /** Decrypted content of this computer's event files. */
+  const uploaded = () => {
+    const machine = JSON.parse(fs.readFileSync(path.join(home, 'data', 'config.json'), 'utf8')).machine_id;
+    const folder = path.dirname(codec().at('events/' + machine + '/2026-01.jsonl')) + path.sep;
+    const text = codec().all(new Map([...readTree(store)].filter(([file]) => file.startsWith(folder))));
+    assert.ok(text, 'this machine uploaded events');
+    return text;
+  };
+  return { dir, home, store, env, run, repo, settings, uploaded };
 }
 
 const ours = (groups: { hooks: { command: string }[] }[]) =>
@@ -115,7 +126,7 @@ it('sets up a local computer from any folder in one command and re-runs safely',
   if (process.platform !== 'darwin') assert.equal(first.scheduled.installed, false);
   const events = path.join(w.store, 'events');
   assert.ok(fs.readdirSync(events).length, 'first capture uploaded');
-  assert.ok(fs.existsSync(path.join(w.store, 'workstreams.json')));
+  assert.ok(fs.existsSync(path.join(w.store, 'catalog.enc')));
 
   // Existing settings survive; one hook per event, pointing at this home.
   const merged = w.settings();
@@ -275,13 +286,10 @@ it('initializes a cloud VM from its setup script and captures every checkout thr
 
   const machine = JSON.parse(fs.readFileSync(path.join(w.env.DAYTRACE_HOME!, 'config.json'), 'utf8')).machine_id;
   assert.match(machine, /^cloud-\d{8}-[0-9a-f]{8}$/);
-  const uploaded = fs.readdirSync(path.join(w.store, 'events', machine)).map((f) =>
-    fs.readFileSync(path.join(w.store, 'events', machine, f), 'utf8'),
-  );
-  const text = uploaded.join('');
+  const text = w.uploaded();
   for (const repoId of ['github.com/demo/one', 'github.com/demo/two']) assert.ok(text.includes(repoId), repoId);
   assert.ok(text.includes('agent_session'), 'the session spanning both approved repositories is uploaded');
-  assert.ok(fs.existsSync(path.join(w.store, 'transcripts')));
+  assert.ok(fs.existsSync(path.join(w.store, 'blobs')));
 
   // The generated title and the request are searchable on the next machine.
   const other = { DAYTRACE_HOME: path.join(w.dir, 'laptop'), DAYTRACE_ENV: 'local' };
@@ -337,15 +345,11 @@ it('adds checkouts a cloud session used outside the checkout folder', (t) => {
     [checkouts, other],
     'kept for later captures',
   );
-  const machine = config.machine_id;
-  const text = fs
-    .readdirSync(path.join(w.store, 'events', machine))
-    .map((f) => fs.readFileSync(path.join(w.store, 'events', machine, f), 'utf8'))
-    .join('');
+  const text = w.uploaded();
   assert.ok(text.includes('github.com/demo/other'), "the other repository's commits are uploaded");
   assert.ok(text.includes('"session_id":"pair"'), 'the conversation is uploaded');
   assert.ok(!text.includes('github.com/demo/nvim'));
-  assert.ok(fs.readdirSync(path.join(w.store, 'transcripts'), { recursive: true }).length);
+  assert.ok(fs.readdirSync(path.join(w.store, 'blobs')).length);
 
   // The next capture scans it as a registered root; nothing new to adopt.
   const next = w.run(['capture', '--maintenance']);
@@ -382,12 +386,7 @@ it('explains missing or logged-out GitHub CLI and uploads on the next automatic 
   // After logging in, the next unattended capture uploads what setup indexed.
   const later = w.run(['capture', '--scheduled', '--maintenance']);
   assert.equal(later.sync.outbox, 0);
-  const machine = JSON.parse(fs.readFileSync(path.join(w.env.DAYTRACE_HOME!, 'config.json'), 'utf8')).machine_id;
-  const text = fs
-    .readdirSync(path.join(w.store, 'events', machine))
-    .map((f) => fs.readFileSync(path.join(w.store, 'events', machine, f), 'utf8'))
-    .join('');
-  assert.ok(text.includes('github.com/demo/alpha'));
+  assert.ok(w.uploaded().includes('github.com/demo/alpha'));
 });
 
 it('keeps agent help and installed skills in step with setup, adoption and GitHub login guidance', (t) => {

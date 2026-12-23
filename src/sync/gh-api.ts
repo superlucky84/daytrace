@@ -1,5 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { isEnvelope, StoreError } from '../core/crypto.js';
+import { requireKey, type ResolvedKey } from '../core/keychain.js';
 
 /** Git blob object ID of bytes stored through the Contents API. */
 export function gitBlobSha(data: Buffer) {
@@ -35,6 +37,7 @@ function executeGh(args: string[], input?: string, token?: string) {
     maxBuffer: 150 * 1024 ** 2,
     env: {
       ...process.env,
+      DAYTRACE_KEY: undefined,
       GH_HOST: 'github.com',
       GH_PROMPT_DISABLED: '1',
       GH_DEBUG: '',
@@ -106,10 +109,12 @@ export class Remote {
   repo = '';
   branch = 'main';
   private gh: Transport;
+  private resolved?: { id: string; value: ResolvedKey };
   constructor(
     transport?: Transport,
     private fixed?: string,
     private account?: string,
+    private keyFor: (repo: string) => ResolvedKey = requireKey,
   ) {
     validateStore(fixed, account);
     this.gh = transport ?? (account ? accountTransport(account) : runGh);
@@ -143,6 +148,14 @@ export class Remote {
       throw new Error('Refusing unexpected or non-private repository');
     if (typeof info.default_branch === 'string' && info.default_branch) this.branch = info.default_branch;
     return { login, repo: this.repo, permissions: info.permissions };
+  }
+
+  /** The encryption key for the connected store. Throws `encryption_key_missing` when there is none. */
+  key(repo = this.repo) {
+    const id = repo.toLowerCase();
+    // One Keychain request per run, not one per step.
+    if (this.resolved?.id !== id) this.resolved = { id, value: this.keyFor(repo) };
+    return this.resolved.value;
   }
 
   private get<T>(endpoint: string, optional = false): T | undefined {
@@ -181,9 +194,10 @@ export class Remote {
     return Buffer.from(body.content, 'base64');
   }
 
+  /** Event folders, one keyed hash per machine. */
   machines(): string[] {
     const items = this.get<{ name: string; type: string }[]>('contents/events', true) ?? [];
-    return items.filter((i) => i.type === 'dir' && /^[\w-][\w.-]*$/.test(i.name)).map((i) => i.name);
+    return items.filter((i) => i.type === 'dir' && /^[0-9a-f]{16}$/.test(i.name)).map((i) => i.name);
   }
 
   read(file: string) {
@@ -201,10 +215,13 @@ export class Remote {
       const old = this.read(file);
       const data = merge(old?.data);
       if (!data || data.equals(old?.data ?? Buffer.alloc(0))) return false;
+      // Last line of defence, whatever the caller meant to send.
+      if (file !== 'store.json' && !(file.endsWith('.enc') && isEnvelope(data)))
+        throw new StoreError('plaintext_refused', 'only encrypted files may be written to ' + this.repo);
       try {
         this.gh(
           ['api', 'repos/' + this.repo + '/contents/' + file, '-X', 'PUT', '--input', '-'],
-          JSON.stringify({ message: 'Sync ' + file, sha: old?.sha, content: data.toString('base64') }),
+          JSON.stringify({ message: 'Sync', sha: old?.sha, content: data.toString('base64') }),
         );
         return true;
       } catch (e) {

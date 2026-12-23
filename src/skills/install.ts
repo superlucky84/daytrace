@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
-import type { Remote } from '../sync/gh-api.js';
+import type { Vault } from '../sync/vault.js';
 
 const marker = '<!-- managed by daytrace -->';
 
@@ -40,7 +40,20 @@ function write(file: string, body: string) {
   fs.renameSync(temp, file);
 }
 
-export function installSkills(repo: string, account?: string, remote?: Remote, publish = false) {
+const SETTINGS = 'settings.json';
+
+/** Portable settings published with `skill install --publish`, if any. */
+export function publishedSettings(vault: Vault): { store_repo: string; store_account?: string } | undefined {
+  const saved = vault.read(vault.configPath(SETTINGS));
+  if (!saved) return undefined;
+  const settings = JSON.parse(saved.toString());
+  if (settings.schema_version !== 1 || settings.store_repo !== vault.remote.repo)
+    throw new Error('Remote settings do not match the configured store');
+  return settings;
+}
+
+/** Install the bundled skills. With a vault, also save encrypted copies of them and the settings. */
+export function installSkills(repo: string, account?: string, publishTo?: Vault) {
   const settings =
     JSON.stringify({ schema_version: 1, store_repo: repo, store_account: account }, null, 2) + '\n';
   const cli = 'npx -y @kimjinwoo/daytrace@' + readPackageVersion();
@@ -73,25 +86,18 @@ export function installSkills(repo: string, account?: string, remote?: Remote, p
   ].join('\n');
   const targets = Object.entries(roots()).map(([agent, root]) => ({
     local: path.join(root, 'daytrace', 'SKILL.md'),
-    remote: 'skills/' + agent + '/SKILL.md',
+    name: 'skills/' + agent + '/SKILL.md',
   }));
   for (const target of targets) {
     if (fs.existsSync(target.local) && !fs.readFileSync(target.local, 'utf8').includes(marker))
       throw new Error('Refusing to replace unmanaged skill: ' + target.local);
   }
-  if (remote && publish) {
-    for (const target of targets)
-      remote.update(target.remote, (old) => {
-        if (old && !old.toString().includes(marker)) throw new Error('Unmanaged remote skill');
-        return Buffer.from(body);
-      });
-    remote.update('config/settings.json', () => Buffer.from(settings));
+  if (publishTo) {
+    for (const target of targets) publishTo.update(publishTo.configPath(target.name), () => Buffer.from(body));
+    publishTo.update(publishTo.configPath(SETTINGS), () => Buffer.from(settings));
   }
-  // Remote content is never executable input. Only accept the bundled template.
-  for (const target of targets) {
-    const downloaded = remote && !publish ? remote.read(target.remote)?.data.toString() : undefined;
-    write(target.local, downloaded === body ? downloaded : body);
-  }
+  // Skills tell an agent what to run, so they always come from this package, never from the store.
+  for (const target of targets) write(target.local, body);
   write(portablePath(), settings);
   return targets.map((t) => t.local);
 }

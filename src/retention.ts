@@ -4,8 +4,9 @@ import path from 'node:path';
 import type { DaytracePaths } from './core/paths.js';
 import type { SessionRef } from './core/types.js';
 import { FTS_COLUMNS, type DaytraceStore } from './store/db.js';
-import { archiveRemote, digest, resolveArchive } from './sync/archive.js';
+import { archiveRemote, digest, resolveArchive, unpackCopy } from './sync/archive.js';
 import type { Remote } from './sync/gh-api.js';
+import { openVault, type Vault } from './sync/vault.js';
 
 const day = 86400000;
 function size(file: string) {
@@ -57,6 +58,15 @@ function meta(store: DaytraceStore, key: string) {
 }
 function put(store: DaytraceStore, key: string, value: string) {
   store.db.prepare('INSERT OR REPLACE INTO meta VALUES (?,?)').run(key, value);
+}
+
+/** A damaged local copy counts as different, so it is never evicted as if it were safely stored. */
+function sameContent(file: string, json: Buffer) {
+  try {
+    return unpackCopy(fs.readFileSync(file)).equals(json);
+  } catch {
+    return false;
+  }
 }
 
 export function retain(
@@ -112,6 +122,7 @@ export function retain(
     keys.findIndex((k) => k > last),
   );
   const pinned = meta(store, 'sync_repo');
+  let vault: Vault | undefined;
   for (const ref of keys.slice(start).concat(keys.slice(0, start))) {
     if (scheduled && checked >= 25) break;
     if (protectedRefs.has(ref) || pending(ref)) {
@@ -135,21 +146,22 @@ export function retain(
       skip('archived');
       continue;
     }
-    if (!checked) {
+    if (!vault) {
       if (typeof pinned === 'string' && expected && expected.toLowerCase() !== pinned.toLowerCase())
         throw new Error('Local database bound to ' + pinned);
       if (!expected && typeof pinned !== 'string')
         throw new Error('Configure a private store before maintenance');
       remote.connect(expected ?? String(pinned));
+      vault = openVault(remote);
     }
     checked++;
     nextCursor = ref;
-    const raw = remote.read(ref)?.data;
+    const raw = vault.read(vault.transcriptPath(ref));
     if (!raw) {
       skip('missing');
       continue;
     }
-    const source = resolveArchive(remote, raw, session);
+    const source = resolveArchive(vault, raw, session);
     if (action === 'archive' && source.archived) {
       if (!dryRun) put(store, archivedKey, revision);
       skip('archived');
@@ -159,7 +171,7 @@ export function retain(
       skip('recent');
       continue;
     }
-    if (stat && !fs.readFileSync(file).equals(source.data)) {
+    if (stat && !sameContent(file, source.data)) {
       skip('different');
       continue;
     }
@@ -171,7 +183,7 @@ export function retain(
     bytes += source.data.length;
     if (dryRun) continue;
     if (action === 'archive') {
-      if (!archiveRemote(remote, ref, session, raw)) {
+      if (!archiveRemote(vault, ref, session, raw)) {
         skip('conflict');
         continue;
       }

@@ -31,7 +31,13 @@ export function provider(name: AgentProvider | undefined, env: EnvKind, fast: bo
         timeout: 30000,
         killSignal: 'SIGKILL',
         maxBuffer: 128 * 1024,
-        env: { ...process.env, DAYTRACE_AI_RUNNING: '1', GH_TOKEN: undefined, GITHUB_TOKEN: undefined },
+        env: {
+          ...process.env,
+          DAYTRACE_AI_RUNNING: '1',
+          DAYTRACE_KEY: undefined,
+          GH_TOKEN: undefined,
+          GITHUB_TOKEN: undefined,
+        },
       });
       if (result.status !== 0) {
         remaining = 0;

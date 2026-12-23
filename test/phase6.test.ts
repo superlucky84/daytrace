@@ -4,7 +4,6 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import assert from 'node:assert/strict';
-import { gunzipSync } from 'node:zlib';
 import {
   DaytraceStore,
   Remote,
@@ -19,6 +18,9 @@ import {
   parseEventsJsonl,
   type Workstream,
 } from '../src/index.js';
+import { codec } from './support/store.js';
+
+const { at, sealAt, text, all } = codec();
 
 function temp(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), '한글 공백-'));
@@ -35,7 +37,7 @@ function remoteStore() {
     if (route === 'user') return 'test';
     if (route === 'repos/test/daytrace-store') return '{"private":true}';
     const file = route.split('/contents/')[1]!;
-    if (file === 'events') return '[{"type":"dir","name":"vm"}]';
+    if (file === 'events') return JSON.stringify([{ type: 'dir', name: month.split('/')[1] }]);
     const current = files.get(file);
     const sha = current ? String(current.length) : undefined;
     if (input) {
@@ -56,8 +58,8 @@ function remoteStore() {
   return { remote, files, races, requests };
 }
 const ts = '2026-01-15T00:00:00Z',
-  month = 'events/vm/2026-01.jsonl',
-  catalog = 'workstreams.json';
+  month = at('events/vm/2026-01.jsonl'),
+  catalog = at('workstreams.json');
 const event = (summary: string) =>
   withEventId({ kind: 'checkpoint', env: 'cloud', machine_id: 'vm', ts, summary, repo_id: 'repo' });
 const ws = (tag: string): Workstream => ({
@@ -84,29 +86,30 @@ for (const status of [409, 422])
     store.upsertEvents([event('local')]);
     store.upsertWorkstream(ws('local'));
     const pack = (tags: string[]) =>
-      Buffer.from(
+      sealAt(
+        catalog,
         JSON.stringify({ schema_version: 1, updated_at: 1, workstreams: [{ ...ws('peer'), tags }] }),
       );
     const base = status === 409 ? [event('base')] : [];
     if (status === 409) {
-      files.set(month, Buffer.from(JSON.stringify(base[0]) + '\n'));
+      files.set(month, sealAt(month, JSON.stringify(base[0]) + '\n'));
       files.set(catalog, pack(['base']));
     }
     races.set(month, [
       status,
-      Buffer.from([...base, event('peer')].map((e) => JSON.stringify(e)).join('\n') + '\n'),
+      sealAt(month, [...base, event('peer')].map((e) => JSON.stringify(e)).join('\n') + '\n'),
     ]);
     races.set(catalog, [status, pack(status === 409 ? ['peer', 'base'] : ['peer'])]);
     assert.equal(run().outbox, 0);
     assert.equal(races.size, 0);
     const expected = status === 409 ? ['base', 'local', 'peer'] : ['local', 'peer'];
     assert.deepEqual(
-      parseEventsJsonl(files.get(month)!.toString())
+      parseEventsJsonl(text(files, 'events/vm/2026-01.jsonl'))
         .events.map((e) => e.summary)
         .sort(),
       expected,
     );
-    assert.deepEqual(JSON.parse(files.get(catalog)!.toString()).workstreams[0].tags, expected);
+    assert.deepEqual(JSON.parse(text(files, 'workstreams.json')).workstreams[0].tags, expected);
     assert.equal(run().writes, 0);
   });
 
@@ -138,7 +141,7 @@ it('recovers an interrupted outbox in a new process without duplicate events', (
   const retry = () => sync(store, 'vm', dir, undefined, remote, new Date(ts));
   assert.equal(retry().outbox, 0);
   assert.equal(retry().writes, 0);
-  assert.equal(parseEventsJsonl(files.get(month)!.toString()).events.length, 1);
+  assert.equal(parseEventsJsonl(text(files, 'events/vm/2026-01.jsonl')).events.length, 1);
 });
 
 it('resumes a split UTF-8 record, ignores malformed lines, resets on rename and skips symlink loops', async (t) => {
@@ -229,22 +232,19 @@ it('keeps raw payloads and secrets out of retries and downloads no transcripts o
   fs.rmSync(options.transcriptCacheDir, { recursive: true });
   sync(store, 'vm', options.transcriptCacheDir, undefined, remote, new Date(ts));
   assert.deepEqual(
-    [...files.keys()].filter((k) => k.endsWith('.gz')),
-    ['transcripts/claude-full.json.gz'],
+    [...files.keys()].filter((k) => k.startsWith('blobs/')),
+    [at('transcripts/claude-full.json.gz')],
   );
-  assert.match(files.get(month)!.toString(), /summary-only/);
-  for (const [name, data] of files) {
-    const value = name.endsWith('.gz') ? gunzipSync(data) : data;
-    assert.doesNotMatch(
-      name + value.toString(),
-      /local-only|RAW_PRIVATE_DUMP|ghp_X|super_secret_value|another_secret_value|claude-summary-only/,
-    );
-  }
+  assert.match(text(files, 'events/vm/2026-01.jsonl'), /summary-only/);
+  assert.doesNotMatch(
+    all(files),
+    /local-only|RAW_PRIVATE_DUMP|ghp_X|super_secret_value|another_secret_value|claude-summary-only/,
+  );
   requests.length = 0;
   const cold = new DaytraceStore();
   t.after(() => cold.close());
   assert.equal(sync(cold, 'second', path.join(dir, 'new'), undefined, remote, new Date(ts)).pulled, 2);
-  assert.ok(!requests.some((r) => r.includes('transcripts/')));
+  assert.ok(!requests.some((r) => r.includes('contents/blobs/')));
 });
 
 it('does not export Codex or Antigravity sessions that access another root through tools', async (t) => {

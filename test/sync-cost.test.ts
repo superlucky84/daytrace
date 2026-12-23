@@ -9,6 +9,9 @@ import { DaytraceStore, scanWorkspaces, withEventId, type WorkspaceRootConfig } 
 import { sync } from '../src/sync/engine.js';
 import { GhError, gitBlobSha, Remote, type Transport } from '../src/sync/gh-api.js';
 
+import { codec } from './support/store.js';
+
+const { at } = codec();
 const repo = 'demo/daytrace-store';
 
 /** File-backed GitHub fake with Contents, Trees and Blobs endpoints. */
@@ -137,10 +140,10 @@ it('keeps idle syncs constant after two years of history', (t) => {
   assert.deepEqual(third, { get: 1, put: 0 });
 
   // A month file that disappeared remotely is sent again despite the receipt.
-  remote.files.delete('events/mac-a/2025-03.jsonl');
+  remote.files.delete(at('events/mac-a/2025-03.jsonl'));
   const repaired = run();
   assert.equal(repaired.put, 1);
-  assert.ok(remote.files.has('events/mac-a/2025-03.jsonl'));
+  assert.ok(remote.files.has(at('events/mac-a/2025-03.jsonl')));
 });
 
 it('pulls only the files another machine changed', (t) => {
@@ -180,5 +183,5 @@ it('falls back to per-file reads when the tree API is unavailable', (t) => {
   const now = new Date('2026-12-20T00:00:00Z');
   const result = sync(a.db, 'mac-a', path.join(a.dir, 'cache'), repo, new Remote(remote.gh, repo), now, a.roots);
   assert.equal(result.outbox, 0);
-  assert.equal(remote.files.has('events/mac-a/2025-01.jsonl'), true);
+  assert.equal(remote.files.has(at('events/mac-a/2025-01.jsonl')), true);
 });

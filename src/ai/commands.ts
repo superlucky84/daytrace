@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { withEventId } from '../core/event-id.js';
+import { repoAt } from '../core/locate.js';
 import { redactText } from '../core/redaction.js';
 import { SUMMARY_RANK, type EnvKind, type Workstream } from '../core/types.js';
 import type { DaytraceStore } from '../store/db.js';
@@ -47,13 +48,10 @@ function checkpoint(
   model?: Model,
 ) {
   if (!note) throw new Error('Provide a checkpoint note');
-  const paths = store.listMachinePaths(machine).sort((a, b) => b.local_path.length - a.local_path.length);
   const repo = params.get('--repo');
-  const location = paths.find((p) =>
-    repo
-      ? p.repo_id === repo
-      : process.cwd() === p.local_path || process.cwd().startsWith(p.local_path + path.sep),
-  );
+  const location = repo
+    ? store.listMachinePaths(machine).find((p) => p.repo_id === repo)
+    : repoAt(store, machine);
   if (!location) throw new Error('Scan this repository first or specify --repo with a scanned repository ID');
   const id = location.repo_id;
   const policy = store.getRepoPolicy(id)?.policy ?? 'local-only';
@@ -152,10 +150,7 @@ export function query(
   }
   if (command === 'recall') {
     if (!text) throw new Error('Provide a recall query');
-    const current = store
-      .listMachinePaths(machine)
-      .filter((p) => process.cwd() === p.local_path || process.cwd().startsWith(p.local_path + path.sep))
-      .sort((a, b) => b.local_path.length - a.local_path.length)[0];
+    const current = repoAt(store, machine);
     const enabled =
       args.includes('--ai-query') && current && store.getRepoPolicy(current.repo_id)?.policy === 'full';
     const { mode, matches } = recall(store, text, enabled ? model : undefined, !!enabled);

@@ -4,16 +4,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { it } from 'node:test';
+import { guarded } from './support/env.js';
 
 it('installs the release offline and recovers work across two machines and a discarded cloud VM', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'daytrace-release-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const env = {
+  const env = guarded({
     HOME: dir,
     PATH: dir + path.delimiter + process.env.PATH,
     npm_config_cache: path.join(dir, 'npm-cache'),
     GIT_CONFIG_NOSYSTEM: '1',
-  };
+  });
   const pack = (...args: string[]) => {
     const parsed = JSON.parse(
       execFileSync(
