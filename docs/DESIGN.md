@@ -1,7 +1,7 @@
 # daytrace — 설계 문서
 
-- 상태: v0.1 설계 확정 (`DC-01`~`DC-14` 완료), Phase 0~9 구현됨(Phase 9는 v0.1.4·v0.1.5 배포, 9.8은 v0.1.6 배포 전)
-- 갱신일: 2026-12-20
+- 상태: v0.1 설계 확정(`DC-01`~`DC-14`) 및 Phase 0~9 구현 완료. **Phase 10(v0.2.0) 설계 확정 완료** (`DC-15`~`DC-19` 모두 확정, 구현 착수 대기)
+- 갱신일: 2026-12-23
 - 기준 요구사항: [요구사항 문서](REQUIREMENTS.md)
 - 연결 문서: [구현 계획](IMPLEMENT.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -245,6 +245,24 @@ test/                     # 단위·경계·성능·멀티머신 통합 테스�
   - *근거*: 초기 진입 마찰을 줄이면서 파괴적/외부 변경 작업에 대한 명시적 동의 원칙을 지킨다.
   - *검증 연결*: Phase 4 초기화 테스트 및 M-02.
 
+### Phase 10 (v0.2.0) 결정 체크리스트
+
+- [x] **DC-15 — 단일 저장소 E2E 전체 암호화 (2026-12-23 확정)**: GitHub/GitLab 이중 저장소 대신 단일 개인 GitHub Private Repo(`<user>/daytrace-store`)를 유지하고, Node 내장 `node:crypto`의 `AES-256-GCM`(제로 네이티브, 외부 의존성 0개)으로 모든 원격 페이로드와 경로 메타데이터를 E2E 암호화한다. 키가 없거나 암호화되지 않은 원격 업로드는 전면 차단한다(`encryption_required`).
+  - *근거*: 사용자가 단일 저장소 운영 단순성과 회사 데이터 노출 방어를 동시에 요구했다(2026-12-23 옵션 2 선택). 기존 `gh api` 전송·`git/trees` 유휴 동기화 최적화·SHA 낙관적 잠금 구조를 그대로 유지할 수 있다.
+  - *검증 연결*: Phase 10.1 암호화/동기화 테스트, Phase 10.4 평문 미노출 회귀 테스트 및 M-15, M-16.
+- [x] **DC-16 — 복구 키 형식 및 클라우드 키 주입 계약 (2026-12-23 확정)**: 256-bit 암호학적 난수 마스터 키를 `dtk1_<base64url>` 형식의 1줄 복구 키(약 48자)로 생성한다. macOS 로컬은 Keychain(`security add-generic-password` / `find-generic-password`, service `io.daytrace.store-key`)에 자동 저장해 무입력 동작하고, Linux·클라우드 VM은 환경변수 `DAYTRACE_KEY`(우선) 또는 `$DAYTRACE_HOME/store.key`(`0600`) / `daytrace key unlock`으로 주입한다.
+  - *근거*: 사용자 패스프레이즈 대비 높은 엔트로피(256-bit)를 보장하면서도 비밀번호 관리자에 1줄로 백업하기 쉽고, macOS Keychain 및 클라우드 환경변수 주입 흐름과 깔끔하게 맞는다(2026-12-23 사용자 권장안 채택).
+  - *검증 연결*: Phase 10.1 키체인/환경변수/오류 키 테스트, Phase 10.5 멀티 머신·클라우드 복원 통합 테스트 및 M-15.
+- [x] **DC-17 — 대화 본문 FTS5 로컬 색인 및 스니펫 기반 통합 Recall (2026-12-23 확정)**: 로컬 SQLite에 `transcript_turns` 및 `transcript_turns_fts`(`tokenize='trigram'`) 테이블을 추가해 정제 대화 본문(`user`/`assistant` 텍스트 + `tool_call` 대상)을 색인하고, `recall`이 Workstream 카드와 대화 본문을 통합 검색해 매칭 스니펫(최대 3건)·변경 파일·커밋을 함께 반환한다. 백그라운드 AI 요약 없이도 완결된 결과를 제공한다.
+  - *근거*: v0.1.6 실사용에서 대화 본문이 이미 로컬 `.json.gz`에 저장돼 있는데도 `recall`이 카드 메타데이터만 검색해 `real-deploy-guard`가 0건이었고, `ai_provider` 미설정으로 요약이 비어 체감 효용이 낮았다.
+  - *검증 연결*: Phase 10.2 본문 FTS/스니펫 테스트, Phase 10.4 대용량 한글 본문 검색 벤치마크 및 M-17.
+- [x] **DC-18 — `branches`·`trace` 조회 명령 및 `repo_policies` fail-closed 불변식 (2026-12-23 확정)**: 메모장 대체용 `daytrace branches [query]`와 파일 변경 배경 역추적용 `daytrace trace <file>`을 추가한다. `repo_policies`는 동일 `repo_id` 복수 클론 스캔 시 `stricter` 정책을 단조 유지하고 `host_policies`(remote host 기준 정책)를 지원한다.
+  - *근거*: 사용자의 가장 빈번한 일상 불편("작업하던 브랜치 이름·내용이 기억 안 나 메모장을 뒤짐")을 직접 해결하고, b-deploy 조사에서 드러난 다중 클론 `repo_policies` upsert 덮어쓰기 결함을 제거한다.
+  - *검증 연결*: Phase 10.3 `branches`/`trace`/정책 테스트, Phase 10.4 다중 클론 정책 회귀 테스트 및 M-18, M-19, M-20.
+- [x] **DC-19 — v0.2.0 배포 및 실행 경로 (2026-12-23 확정)**: npm unpublish 24시간 제한 해제 이후 `@kimjinwoo/daytrace@0.2.0`으로 공개 npm에 재게시해 로컬·클라우드 VM(`npx -y @kimjinwoo/daytrace@0.2.0 cloud-init ...`) 1줄 실행 흐름을 유지한다. 릴리스 시점에 소스 레포(`superlucky84/daytrace`)를 PUBLIC으로 전환해 기존 `publish.yml` OIDC Trusted Publishing(`--provenance`)을 재등록할지, PRIVATE를 유지하며 `--provenance` 없이 게시할지 최종 확인한다.
+  - *근거*: 클라우드 VM과 다중 머신에서 `npx` 한 줄로 즉시 설치·실행하는 기존 장점을 유지하기 위해 사용자가 옵션 A를 선택했다(2026-12-23 확정).
+  - *검증 연결*: Phase 10.5 `npm pack`/임시 레지스트리 `npx` 설치 종단 검증 및 M-15.
+
 ## Phase 8 장기 보존
 
 - SQLite의 이벤트와 작업 흐름은 만료시키지 않는다. `stats`는 로컬 DB와 WAL·SHM, 캐시·Outbox의 압축 파일 크기, 최근 30일과 직전 30일 이벤트 수를 반환한다. `compact`는 트랜잭션 안에서 FTS5를 재구축하고 별도로 VACUUM을 실행한다.
@@ -336,3 +354,140 @@ capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 �
 - `agents help`의 3~5단계도 같은 기준으로 맞춘다. `test/setup.test.ts`가 두 문구를 함께 확인한다.
 - 세션 요약 선택 순서는 9.4에 적었다. 작업 중(예약 수집) 수집돼도 "확인해 보겠습니다" 같은 문장이 요약이 되지 않는다.
 - 맥락 조회 요청: 슬래시 명령·명령 출력 래퍼(`<command-name>`, `<local-command-`, `Caveat:`)이거나, `ctxbin`·`ctxloc`·`daytrace`와 조회 낱말(load, restore, pull, context, 맥락, 컨텍스트, 불러, 조회, 가져와/가져오, 복원)이 함께 있는 문장. 도구 이름만 있는 "ctxbin 파서 버그 고쳐줘"는 작업 요청이다. 수집기 세 곳은 지금까지의 첫 요청이 맥락 조회이거나 6자 미만이면 다음 요청으로 바꾼다(커서에 저장된 값도 같다). 맥락 조회로 보이는 세션 제목은 요약에 쓰지 않고, 맥락 조회 요청과 그런 제목은 검색용 `prompts`에도 넣지 않는다.
+
+---
+
+## Phase 10 — 단일 저장소 E2E 전체 암호화와 체감 핵심 개선 (v0.2.0)
+
+### 10.1 E2E 암호화 프로토콜 및 키 관리 (`RQ-20`, `RQ-21`, `DC-15`, `DC-16`)
+
+#### 암호화 포맷 (`src/core/crypto.ts`)
+- 외부 라이브러리 없이 Node.js 내장 `node:crypto`만 사용한다(`DC-08` 제로 네이티브 유지).
+- 마스터 키(`masterKey`, 32바이트)에서 `HKDF-SHA256`으로 용도별 하위 키 3종을 파생한다:
+  - `encKey` (`info = "daytrace-v2-enc"`): 페이로드 `AES-256-GCM` 암호화 키 (32바이트)
+  - `pathKey` (`info = "daytrace-v2-path"`): 원격 경로 익명화용 `HMAC-SHA256` 키 (32바이트)
+  - `verifyKey` (`info = "daytrace-v2-verify"`): 저장소 헤더 `key_fingerprint` 검증용 키 (32바이트)
+- 암호문 봉투(binary envelope, `.enc` 파일):
+  - `magic` (4바이트: `"DT2E"`) + `version` (1바이트: `0x01`) + `iv` (12바이트 CSPRNG 난수) + `authTag` (16바이트) + `ciphertext` (`gzip(plaintext)`를 `AES-256-GCM` 암호화)
+  - **AAD(Additional Authenticated Data)**: `utf8("daytrace:v2:" + remotePath)`를 AAD로 바인딩해, 원격 저장소 내 다른 경로의 `.enc` 파일과 바꿔치기(swap/replay)하는 변조를 복호화 시 즉시 거부한다.
+- **키 검증(`store.json`)**:
+  - 저장소 루트에 최소 평문 헤더 `store.json`만 둔다:
+    ```json
+    {
+      "schema_version": 2,
+      "encryption": "aes-256-gcm-v1",
+      "kdf": "hkdf-sha256",
+      "key_fingerprint": "<hex(HMAC-SHA256(verifyKey, store_repo_lowercase))>"
+    }
+    ```
+  - 동기화 시작 시 `store.json`의 `key_fingerprint`를 로컬 키와 대조해, 잘못된 키로 접근하면 즉시 `key_mismatch` 오류를 반환하고 어떤 쓰기도 수행하지 않는다.
+  - 기존 평문 v1 저장소(`manifest.json` 또는 `workstreams.json` 존재, `store.json` 미존재)를 감지하면 `store_version_mismatch`로 즉시 중단한다(평문·암호문 혼용 금지).
+
+#### 키 저장 및 CLI (`src/core/keychain.ts`, `DC-16` 확정)
+- 키 해석 우선순위:
+  1. `DAYTRACE_KEY` 환경변수 (클라우드 VM·CI·테스트용; 값 검증 실패 시 즉시 오류)
+  2. macOS Keychain (`security find-generic-password -s io.daytrace.store-key -a <store_repo> -w`; `launchd` 및 Claude Code 훅에서 사용자 로그인 세션 키체인으로 무입력 자동 접근)
+  3. 비-macOS 로컬 폴백: `$DAYTRACE_HOME/store.key` (`0600` 권한 검사; 그룹/타인 읽기 가능 시 거부)
+- 키 관리 명령:
+  - `daytrace key init [--store OWNER/REPO]`: 32바이트 랜덤 키 생성 → 로컬 저장소(macOS Keychain 등)에 저장 → 표준출력으로 1줄 복구 키(`dtk1_...`)를 **최초 1회만** 표시하고 비밀번호 관리자 백업 안내.
+  - `daytrace key unlock [--store OWNER/REPO]`: stdin 또는 대화형 프롬프트(에코 비활성)로 복구 키를 받아 저장(명령행 인자로 키 전달 금지 — 셸 히스토리·`ps` 노출 방지).
+  - `daytrace key verify`: 현재 저장된 키와 원격 `store.json`의 `key_fingerprint` 일치 여부 확인(키 원문 출력 없음).
+  - `daytrace key export`: 명시적 사용자 실행 시에만 복구 키 1줄 출력(`--json` 및 `doctor`에는 절대 포함하지 않음).
+- **평문 업로드 금지 불변식**: `sync`·`capture` 실행 시 키가 없거나 Keychain 잠금 상태면 원격 PUT을 일절 시도하지 않고, 이벤트를 로컬 Outbox에 보류하며 `encryption_key_missing` 경고를 반환한다.
+
+### 10.2 암호화 원격 저장소 레이아웃 (`RQ-20`, `DC-15`)
+
+```text
+<user>/daytrace-store/
+  ├─ store.json                          # 최소 평문 헤더 (schema_version: 2, encryption, key_fingerprint)
+  ├─ manifest.enc                        # 암호화된 머신 목록 및 메타
+  ├─ catalog.enc                         # 암호화된 Workstream 카탈로그 (gzip + AES-256-GCM)
+  ├─ events/
+  │   └─ <hmac16(machine_id)>/
+  │       └─ <YYYY-MM>.enc               # 암호화된 머신별·월별 Append-only 이벤트 JSONL
+  ├─ blobs/
+  │   └─ <hmac32(transcript_ref)>.enc    # 암호화된 Tier 2 정제 대화 (세션 ID·프로바이더명 완전 은닉)
+  └─ archives/
+      └─ <YYYY>/
+          └─ <hmac32(digest)>.enc        # 암호화된 2년 경과 연도별 아카이브
+```
+
+- **메타데이터 은닉**:
+  - `gh api` PUT 커밋 메시지는 파일명을 넣지 않고 고정 문자열 `'Sync'`만 사용한다(커밋 히스토리에서도 파일·레포·머신 정보 노출 차단).
+  - `machine_id`는 `HMAC-SHA256(pathKey, "machine:" + machine_id)` 앞 16hex로, `transcript_ref`는 `HMAC-SHA256(pathKey, "transcript:" + transcript_ref)` 앞 32hex로 결정론적 매핑한다.
+  - 결정론적 경로 덕분에 기존 Phase 9의 **`git/trees` 유휴 동기화 최적화(변경 없을 때 PUT 0회)**, **SHA 낙관적 잠금(409/422 복호화→멱등 병합→재암호화 재시도)**, **단건 Lazy Fetch**가 모두 그대로 유지된다.
+- **새 머신 복구 시 본문 선택 복원 (`sync --with-transcripts`)**:
+  - 기본 `sync` / 클라우드 냉기동은 기존처럼 `catalog.enc` + 최근 3개월 `events/*.enc`만 가져온다(냉기동 성능 유지).
+  - 새 맥북 세팅이나 포맷 복구 직후 대화 본문 FTS까지 바로 쓰고 싶을 때는 `daytrace sync --with-transcripts [--days 30]`으로 최근 N일치 암호화 `blobs/*.enc`만 내려받아 복호화 후 로컬 캐시·본문 FTS에 자동 색인한다.
+
+### 10.3 대화 본문 FTS5 로컬 색인 및 통합 Recall (`RQ-22`, `DC-17`)
+
+#### 로컬 SQLite 스키마 확장 (`src/store/db.ts`, `fts_schema = 3`)
+- 로컬 SQLite에만 아래 테이블을 추가한다(원격 동기화 대상 아님 — 로컬 캐시 및 수집된 `DistilledTranscript`에서 자동 파생):
+  ```sql
+  CREATE TABLE IF NOT EXISTS transcript_turns (
+    turn_pk INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    turn_index INTEGER NOT NULL,
+    workstream_id TEXT,
+    repo_id TEXT NOT NULL,
+    branch TEXT,
+    role TEXT NOT NULL,
+    ts TEXT,
+    content TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    UNIQUE(provider, session_id, turn_index)
+  );
+  CREATE INDEX IF NOT EXISTS idx_turns_ws ON transcript_turns(workstream_id, turn_index);
+  CREATE INDEX IF NOT EXISTS idx_turns_repo_target ON transcript_turns(repo_id, target);
+
+  CREATE VIRTUAL TABLE IF NOT EXISTS transcript_turns_fts USING fts5(
+    provider UNINDEXED,
+    session_id UNINDEXED,
+    turn_index UNINDEXED,
+    workstream_id UNINDEXED,
+    repo_id UNINDEXED,
+    content,
+    target,
+    tokenize='trigram'
+  );
+  ```
+- **색인 시점**:
+  1. `scanAgentLogs`가 `DistilledTranscript`를 저장/갱신할 때 변경된 턴을 `transcript_turns` 및 `transcript_turns_fts`에 트랜잭션으로 upsert한다.
+  2. `showTranscript`(Lazy Fetch) 또는 `sync --with-transcripts`로 원격에서 정제 대화를 내려받아 복호화할 때도 자동 색인한다.
+  3. `compact` 실행 시 `workstreams_fts`와 함께 `transcript_turns_fts`도 재구축한다.
+  4. `gc`로 로컬 `.json.gz` 캐시를 정리할 때 `transcript_turns`의 해당 세션 행도 선택적으로 유지하거나 정리 정책과 일치시킨다(기본: 90일 캐시 정리 전까지 로컬 검색 가능, 원격 복원 시 재색인).
+- **통합 Recall 점수화 및 스니펫 반환 (`src/store/search.ts`, `src/ai/commands.ts`)**:
+  - 기존 `expandSearchTokens`(한국어 조사 스트리핑 + 3글자 이상 `trigram` + 2글자 `LIKE ... ESCAPE '\\'`)를 `workstreams_fts`와 `transcript_turns_fts` 양쪽에 동일하게 적용한다.
+  - `transcript_turns`에서 매칭된 행은 `workstream_id`(없으면 `session_links` 조인)로 그룹화해 기존 Workstream 점수에 합산한다(카드에만 있는 경우와 대화 본문에서만 매칭된 경우 모두 상위 노출).
+  - 각 매칭 Workstream마다 상위 **1~3개 대화 스니펫**을 반환한다:
+    - 매칭 턴의 `role`, `ts`, 키워드 중심 발췌(앞뒤 문맥 최대 240자, 필요 시 인접 턴 1개 포함)
+    - 해당 Workstream의 최근 변경 파일(`files`, 최대 8개), 최근 커밋(`commits`, 최대 5개), 브랜치 상태를 함께 출력한다.
+  - **백그라운드 AI 비의존**: `ai_provider`가 `none`이거나 미설정이어도 `recall`은 위 스니펫 + 변경 파일·커밋·브랜치를 즉시 반환하며, 에이전트 스킬은 이 결과를 직접 읽어 사용자에게 답변한다.
+
+### 10.4 `branches` 및 `trace` CLI 인터페이스 (`RQ-23`, `DC-18`)
+
+| 명령 | 용도 및 옵션 |
+| --- | --- |
+| `daytrace branches [질의]` | `[--repo R] [--all] [--days N(기본 30)] [--state active\|merged\|deleted\|all] [--json]` — 최근 작업한 브랜치 목록을 최신 활동순으로 출력. 기본은 활성 브랜치 전체 + 최근 30일 머지/삭제 브랜치. 각 행에 `repo_id`(로컬 경로 포함), `branch`, `state`, `dirty`, `last_activity_at`, 최근 커밋 제목 또는 작업 요약(`summary`)을 표시한다. `[질의]`를 주면 브랜치명·레포명·요약·커밋·매칭 본문으로 필터링한다. |
+| `daytrace trace <파일경로>` | `[--repo R] [--limit N(기본 10)] [--json]` — 지정 파일(현재 디렉터리 기준 상대경로 또는 부분 경로)을 변경·참조한 Workstream, 커밋(`git_commit`), 세션(`transcript_turns.target` 및 `Workstream.files` 매칭)을 최신순 타임라인으로 출력한다. 각 항목에 날짜, 브랜치, 커밋 제목, 해당 파일을 언급/수정한 대화 스니펫(앞뒤 1턴 포함)을 제공한다. |
+| `daytrace key init\|unlock\|verify\|export` | E2E 암호화 마스터 키 생성·잠금 해제·검증·복구 키 출력. |
+
+- **스킬 안내 연동 (`src/skills/install.ts`, `src/skills/guide.ts`)**:
+  - RQ-19("수집은 자동, 조회는 필요할 때만") 원칙은 그대로 유지한다.
+  - 사용자가 *"저번에 작업하던 브랜치 뭐였지?"* → `daytrace branches`, *"이 파일 왜 이렇게 바꿨지?"* → `daytrace trace <파일>`, *"저번에 real-deploy-guard 어떻게 짰지?"* → `daytrace recall "real-deploy-guard"` 순으로 도구 선택 가이드를 추가한다.
+
+### 10.5 `repo_policies` fail-closed 및 다중 클론 안전성 (`RQ-24`, `DC-18`)
+- **단조 보수 정책(`src/store/db.ts`, `src/core/policy.ts`)**:
+  - `setRepoPolicy(repoId, profile, policy)` 호출 시 기존 레코드가 있고 명시적 해제(`--force-policy` 또는 루트 설정 재계산)가 아니면 `stricter(existing, incoming)`를 유지한다.
+  - `effectivePolicies()`는 `config.workspaces`의 모든 매칭 로컬 경로 + `config.host_policies`를 모두 평가해 가장 보수적인 정책(`local-only > summary-only > full`)을 적용한다.
+- **remote host 기반 정책(`config.host_policies`)**:
+  - `config.json`에 선택 필드 `host_policies?: Record<string, SyncPolicy>`(예: `{ "jlab.example.com": "local-only" }`)와 `default_unknown_host_policy?: SyncPolicy`를 지원한다.
+  - 동일 저장소를 여러 경로에 클론해 한 클론이 제한 루트 밖에 있더라도, `repo_id`의 호스트 프리픽스(예: `jlab.example.com/...`)가 `host_policies`에 매칭되면 항상 일관된 정책이 적용된다.
+  - (참고) E2E 전체 암호화가 활성화된 v2 store에서는 사용자가 원하면 `jlab` 호스트도 암호화 `full`로 올릴 수 있고, 특정 호스트를 원격에서 완전히 빼고 싶을 때 `host_policies`로 `local-only`를 강제할 수 있다.
+
+### 10.6 알려진 제약 및 운영 주의사항
+- **복구 키 분실**: E2E 암호화 특성상 복구 키(`dtk1_...`)를 분실하고 모든 로컬 기기(Keychain 포함)를 잃으면 원격 `daytrace-store`의 데이터는 영구적으로 복호화할 수 없다.
+- **로컬 SQLite 평문성**: E2E 암호화는 원격 저장소 전송·보관 구간을 보호한다. 로컬 디스크 보호는 macOS FileVault 및 파일 권한(`0600`/`0700`)에 의존한다.
+- **사내 보안 규정**: E2E 암호화는 외부 유출 시 내용 해독을 기술적으로 차단하지만, 사내 규정상 암호문의 외부 개인 계정 저장 허용 여부는 사용자 판단 영역이다. 필요 시 `host_policies`로 특정 사내 호스트를 즉시 `local-only`로 전환할 수 있다.
