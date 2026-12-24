@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   deriveKeys,
   hmacName,
@@ -45,6 +46,7 @@ export class Vault {
     this.verify(options);
   }
 
+  /** Changes when the store is recreated, because the header names a random `store_id`. */
   get receipt() {
     return this.headerSha && this.headerSha + ':' + this.fingerprint;
   }
@@ -60,7 +62,12 @@ export class Vault {
     } catch {
       header = undefined;
     }
-    if (header?.schema_version !== 2 || header.encryption !== ENCRYPTION || header.kdf !== KDF)
+    if (
+      header?.schema_version !== 2 ||
+      header.encryption !== ENCRYPTION ||
+      header.kdf !== KDF ||
+      !/^[0-9a-f]{32}$/.test(header.store_id)
+    )
       throw new StoreError('store_version_mismatch', this.remote.repo + ' uses a store format this version cannot read');
     if (typeof header.key_fingerprint !== 'string' || !sameHex(header.key_fingerprint, this.fingerprint))
       throw new StoreError(
@@ -107,7 +114,14 @@ export class Vault {
     if (this.headerSha) return;
     const body = Buffer.from(
       JSON.stringify(
-        { schema_version: 2, encryption: ENCRYPTION, kdf: KDF, key_fingerprint: this.fingerprint },
+        {
+          schema_version: 2,
+          encryption: ENCRYPTION,
+          kdf: KDF,
+          key_fingerprint: this.fingerprint,
+          // Random, so a store recreated with the same name and key is not mistaken for the old one.
+          store_id: randomBytes(16).toString('hex'),
+        },
         null,
         2,
       ) + '\n',

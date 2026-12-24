@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,78 +6,12 @@ import path from 'node:path';
 import { it, type TestContext } from 'node:test';
 import { DaytraceStore, scanWorkspaces, withEventId, type WorkspaceRootConfig } from '../src/index.js';
 import { sync } from '../src/sync/engine.js';
-import { GhError, gitBlobSha, Remote, type Transport } from '../src/sync/gh-api.js';
-
+import { Remote } from '../src/sync/gh-api.js';
+import { github } from './support/github.js';
 import { codec } from './support/store.js';
 
 const { at } = codec();
 const repo = 'demo/daytrace-store';
-
-/** File-backed GitHub fake with Contents, Trees and Blobs endpoints. */
-function store(options: { trees?: boolean } = {}) {
-  const files = new Map<string, Buffer>();
-  const counts = { get: 0, put: 0 };
-  const treeSha = (dir: string) =>
-    createHash('sha1')
-      .update(
-        [...files.entries()]
-          .filter(([f]) => f.startsWith(dir + '/'))
-          .map(([f, d]) => f + gitBlobSha(d))
-          .sort()
-          .join('\n'),
-      )
-      .digest('hex');
-  const entries = (dir: string, recursive: boolean) => {
-    const out = new Map<string, { path: string; type: string; sha: string }>();
-    for (const [file, data] of files) {
-      if (dir && !file.startsWith(dir + '/')) continue;
-      const rel = dir ? file.slice(dir.length + 1) : file;
-      const [head, ...rest] = rel.split('/');
-      if (recursive || !rest.length) out.set(rel, { path: rel, type: 'blob', sha: gitBlobSha(data) });
-      else out.set(head!, { path: head!, type: 'tree', sha: treeSha((dir ? dir + '/' : '') + head) });
-    }
-    return [...out.values()];
-  };
-  const gh: Transport = (args, input) => {
-    const endpoint = args[1]!;
-    if (endpoint === 'user') return 'demo';
-    if (endpoint === 'repos/' + repo) return JSON.stringify({ private: true, default_branch: 'main' });
-    const route = endpoint.slice(('repos/' + repo + '/').length);
-    if (route.startsWith('git/trees/')) {
-      if (!options.trees) throw new GhError(404, 'Not Found');
-      counts.get++;
-      const ref = route.slice('git/trees/'.length).split('?')[0]!;
-      if (ref === 'main') return JSON.stringify({ tree: entries('', false), truncated: false });
-      const dir = [...new Set([...files.keys()].map((f) => f.split('/')[0]!))].find((d) => treeSha(d) === ref);
-      if (!dir) throw new GhError(404, 'Not Found');
-      return JSON.stringify({ tree: entries(dir, true), truncated: false });
-    }
-    if (route.startsWith('git/blobs/')) {
-      counts.get++;
-      const sha = route.slice('git/blobs/'.length);
-      const data = [...files.values()].find((d) => gitBlobSha(d) === sha);
-      if (!data) throw new GhError(404, 'Not Found');
-      return JSON.stringify({ content: data.toString('base64') });
-    }
-    const file = route.slice('contents/'.length);
-    if (input) {
-      counts.put++;
-      files.set(file, Buffer.from(JSON.parse(input).content, 'base64'));
-      return '{}';
-    }
-    counts.get++;
-    if (file === 'events')
-      return JSON.stringify(
-        [...new Set([...files.keys()].filter((f) => f.startsWith('events/')).map((f) => f.split('/')[1]))].map(
-          (name) => ({ name, type: 'dir' }),
-        ),
-      );
-    const data = files.get(file);
-    if (!data) throw new GhError(404, 'Not Found');
-    return JSON.stringify({ sha: gitBlobSha(data), content: data.toString('base64') });
-  };
-  return { files, counts, gh };
-}
 
 function machine(t: TestContext, id: string) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-cost-'));
@@ -121,7 +54,7 @@ function machine(t: TestContext, id: string) {
 }
 
 it('keeps idle syncs constant after two years of history', (t) => {
-  const remote = store({ trees: true });
+  const remote = github(repo, { trees: true });
   const a = machine(t, 'mac-a');
   let now = Date.parse('2026-12-20T00:00:00Z');
   const run = () => {
@@ -147,7 +80,7 @@ it('keeps idle syncs constant after two years of history', (t) => {
 });
 
 it('pulls only the files another machine changed', (t) => {
-  const remote = store({ trees: true });
+  const remote = github(repo, { trees: true });
   const a = machine(t, 'mac-a');
   const b = machine(t, 'mac-b');
   const now = new Date('2026-12-20T00:00:00Z');
@@ -178,7 +111,7 @@ it('pulls only the files another machine changed', (t) => {
 });
 
 it('falls back to per-file reads when the tree API is unavailable', (t) => {
-  const remote = store({ trees: false });
+  const remote = github(repo, { trees: false });
   const a = machine(t, 'mac-a');
   const now = new Date('2026-12-20T00:00:00Z');
   const result = sync(a.db, 'mac-a', path.join(a.dir, 'cache'), repo, new Remote(remote.gh, repo), now, a.roots);

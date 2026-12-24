@@ -325,6 +325,11 @@ export function sync(
   };
   const put = (key: string, value: string) =>
     store.db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)').run(key, value);
+  // Receipts say what this database last sent; `pulled:` keys hold the blob SHA last
+  // seen. With a tree listing an idle sync reads two trees and writes nothing.
+  const sent = (file: string) => 'sent:' + remote.repo + ':' + file;
+  const seen = (file: string) => 'pulled:' + remote.repo + ':' + file;
+  let current: Vault | undefined;
   try {
     const pinned = store.db.prepare("SELECT value FROM meta WHERE key='sync_repo'").get()?.value;
     if (typeof pinned === 'string' && expected && pinned.toLowerCase() !== expected.toLowerCase())
@@ -334,13 +339,10 @@ export function sync(
     if (target) remote.key(target);
     remote.connect(target);
     store.db.prepare("INSERT OR IGNORE INTO meta(key,value) VALUES ('sync_repo',?)").run(remote.repo);
-    // Receipts say what this database last sent; `pulled:` keys hold the blob SHA last
-    // seen. With a tree listing an idle sync reads two trees and writes nothing.
-    const sent = (file: string) => 'sent:' + remote.repo + ':' + file;
-    const seen = (file: string) => 'pulled:' + remote.repo + ':' + file;
     const root = remote.tree();
-    const vault = openVault(remote, { root, verified: meta(seen(HEADER)) });
-    if (vault.empty)
+    const known = meta(seen(HEADER));
+    const vault = (current = openVault(remote, { root, verified: known }));
+    if (vault.empty || (vault.receipt && vault.receipt !== known))
       forgetReceipts(store, remote.repo, (ref) =>
         [archivePath(cache, ref), outbox.file(prefix + ref)].some((copy) => fs.existsSync(copy)),
       );
@@ -461,6 +463,8 @@ export function sync(
     if (vault.receipt) put(seen(HEADER), vault.receipt);
     return { repo: remote.repo, writes, pulled, outbox: store.listOutbox().length };
   } catch (error) {
+    // Receipts written so far belong to this store, so the next run may continue from them.
+    if (current?.receipt) put(seen(HEADER), current.receipt);
     const code = error instanceof StoreError ? error.code : undefined;
     const message =
       (remote.repo || expected || '<gh account>/daytrace-store') +
@@ -486,8 +490,8 @@ export function sync(
 }
 
 /**
- * An empty store knows nothing of what this database sent to an earlier store with
- * the same name. Drop those receipts so everything is sent again, except for
+ * A new store knows nothing of what this database sent to an earlier store with the
+ * same name. Drop those receipts so everything is checked and sent again, except for
  * conversations whose local copy is gone: they can no longer be sent.
  */
 function forgetReceipts(store: DaytraceStore, repo: string, hasCopy: (ref: string) => boolean) {

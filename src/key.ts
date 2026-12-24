@@ -155,9 +155,10 @@ export async function readSecretLine(prompt: string): Promise<string> {
     }
     return text;
   }
-  process.stderr.write(prompt);
+  // Echo goes off before the prompt appears: a key pasted at once would otherwise be shown.
   input.setRawMode(true);
   input.setEncoding('utf8');
+  process.stderr.write(prompt);
   try {
     return await new Promise<string>((resolve, reject) => {
       let text = '';

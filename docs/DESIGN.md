@@ -377,7 +377,8 @@ capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 �
       "schema_version": 2,
       "encryption": "aes-256-gcm-v1",
       "kdf": "hkdf-sha256",
-      "key_fingerprint": "<hex(HMAC-SHA256(verifyKey, store_repo_lowercase))>"
+      "key_fingerprint": "<hex(HMAC-SHA256(verifyKey, store_repo_lowercase))>",
+      "store_id": "<32hex, 헤더를 만들 때마다 새로 뽑는 난수>"
     }
     ```
   - 동기화 시작 시 `store.json`의 `key_fingerprint`를 로컬 키와 대조해, 잘못된 키로 접근하면 즉시 `key_mismatch` 오류를 반환하고 어떤 쓰기도 수행하지 않는다.
@@ -385,7 +386,8 @@ capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 �
   - `store.json` 옆에 v1 평문 파일이 다시 생긴 경우(구버전 클라이언트가 쓴 경우)도 트리 목록에서 발견 즉시 `store_version_mismatch`로 멈춘다.
   - `store.json`은 빈 저장소에 **첫 암호문을 쓰기 직전**에 만든다. 올릴 것이 없으면 PUT은 0회다. 두 머신이 서로 다른 키로 동시에 시작하면 나중 쪽이 409/422 뒤 헤더를 다시 읽고 `key_mismatch`로 멈춘다.
   - `store.json`만 지워지고 `.enc`가 남아 있으면 `manifest.enc` 또는 `catalog.enc`를 현재 키로 열어 본 뒤, 열릴 때만 헤더를 복구한다. 열리지 않으면 `key_mismatch`다.
-  - 빈 저장소를 새로 만나면 로컬 DB의 전송 영수증(`sent:`, `sentstat:`, `pulled:`, `archived:`)을 버리고 다시 올린다. 같은 이름으로 저장소를 지웠다 다시 만들면(v1 → v2 재시작) 예전 영수증 때문에 업로드가 생략될 수 있기 때문이다. 로컬 사본이 이미 정리된 대화는 다시 올릴 수 없으므로 그 영수증만 남긴다.
+  - **저장소 재생성 감지(`store_id`)**: 저장소가 비어 있거나 `store.json`이 이 컴퓨터가 마지막으로 확인한 것과 다르면, 로컬 DB의 전송 영수증(`sent:`, `sentstat:`, `pulled:`, `archived:`)을 버리고 모두 다시 확인한다. 같은 이름으로 저장소를 지웠다 다시 만들면 예전 영수증 때문에 업로드가 생략되기 때문이다. 빈 저장소를 만나는 것은 첫 컴퓨터뿐이고 키와 이름이 같으면 나머지 필드도 같으므로, 두 번째 이후 컴퓨터는 `store_id`로만 알 수 있다. 원격에 이미 같은 내용이 있으면 다시 쓰지 않는다. 로컬 사본이 이미 정리된 대화는 다시 올릴 수 없으므로 그 영수증만 남긴다.
+  - 확인한 헤더는 동기화가 도중에 실패해도 기록한다. 다음 실행이 이미 올린 대화를 처음부터 다시 확인하지 않게 하기 위해서다. `store_id`는 비밀도 인증 값도 아니며, 누가 바꿔도 각 컴퓨터가 한 번 더 확인할 뿐이다.
 - **평문 쓰기 차단**: `Remote.update`가 PUT 직전에 `store.json`이거나 `DT2E` 봉투인 `.enc` 파일인지 검사하고, 아니면 `plaintext_refused`로 거부한다. 호출하는 쪽의 실수와 무관한 마지막 방어선이다.
 - **오류 코드** (`--json`의 `error`, 종료 코드 1): `encryption_key_missing`(키 없음 또는 Keychain 잠김), `invalid_key`(형식 오류), `insecure_key_file`(`store.key` 권한), `key_mismatch`, `store_version_mismatch`, `decrypt_failed`(변조·손상), `plaintext_refused`. 키 오류로 멈춘 `sync`·`capture`도 기존 원격 장애와 같이 Outbox에 보류하고 종료 코드 1을 낸다.
 
@@ -407,7 +409,7 @@ capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 �
 
 ```text
 <user>/daytrace-store/
-  ├─ store.json                          # 최소 평문 헤더 (schema_version: 2, encryption, key_fingerprint)
+  ├─ store.json                          # 최소 평문 헤더 (schema_version: 2, encryption, kdf, key_fingerprint, store_id)
   ├─ manifest.enc                        # 암호화된 머신 목록 및 메타
   ├─ catalog.enc                         # 암호화된 Workstream 카탈로그 (gzip + AES-256-GCM)
   ├─ events/

@@ -6,38 +6,14 @@ import path from 'node:path';
 import { it } from 'node:test';
 import { HOOK_MARKER, installClaudeHooks, runCaptureWorker } from '../src/skills/hooks.js';
 import { guarded } from './support/env.js';
+import { installGh } from './support/github.js';
 import { codec, readTree } from './support/store.js';
-
-// A filesystem-backed GitHub Contents API. Tree requests fail, so sync uses its fallback.
-const FAKE_GH = `#!/usr/bin/env node
-const fs=require('node:fs'),path=require('node:path');
-const [, ,cmd,route,flag,method]=process.argv;
-const root=process.env.TEST_STORE;
-const repo='repos/personal/memory';
-if(process.env.FAIL_GH) process.exit(1);
-if(cmd==='auth' && route==='token') console.log('personal-token');
-else if(route==='user') console.log(process.env.GH_TOKEN==='personal-token'?'personal':'company');
-else if(process.env.GH_TOKEN!=='personal-token') process.exit(1);
-else if(route===repo) console.log(JSON.stringify({private:true,full_name:'personal/memory',permissions:{push:true}}));
-else if(route.startsWith(repo+'/contents/')){
- const file=path.join(root,route.slice((repo+'/contents/').length));
- if(!file.startsWith(root+path.sep)) process.exit(1);
- if(method==='PUT'){
-   fs.mkdirSync(path.dirname(file),{recursive:true});
-   fs.writeFileSync(file,Buffer.from(JSON.parse(fs.readFileSync(0,'utf8')).content,'base64'));
-   console.log('{}');
- }else if(!fs.existsSync(file)){console.error('HTTP 404');process.exit(1)}
- else if(fs.statSync(file).isDirectory()) console.log(JSON.stringify(fs.readdirSync(file).map(name=>({name,type:'dir'}))));
- else console.log(JSON.stringify({sha:'fixture',content:fs.readFileSync(file,'base64')}));
-}else process.exit(1);
-`;
 
 function world(t: { after: (fn: () => void) => void }) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dt-setup-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const bin = path.join(dir, 'bin');
-  fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'gh'), FAKE_GH, { mode: 0o700 });
+  installGh(bin);
   const store = path.join(dir, 'store');
   fs.mkdirSync(store);
   const home = path.join(dir, 'home');

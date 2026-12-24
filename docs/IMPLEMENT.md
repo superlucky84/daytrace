@@ -1,7 +1,7 @@
 # daytrace — 구현 계획
 
-- 상태: v0.1.6 구현 완료 후 2026-12-22 운영 중단·npm unpublish. 2026-12-23 **Phase 10(v0.2.0: 단일 저장소 E2E 전체 암호화 + 체감 핵심 개선)** 계획 및 결정 체크리스트(`DC-15`~`DC-19`) 확정 완료 (`feat/e2e-encryption-recall` 브랜치, 구현 착수 대기)
-- 갱신일: 2026-12-23
+- 상태: v0.1.6 구현 완료 후 2026-12-22 운영 중단·npm unpublish. 2026-12-23 **Phase 10(v0.2.0: 단일 저장소 E2E 전체 암호화 + 체감 핵심 개선)** 계획 및 결정 체크리스트(`DC-15`~`DC-19`) 확정 완료 (`feat/e2e-encryption-recall` 브랜치). **Phase 10.1 구현·자동 검증 완료, Phase 10.2 착수 전**
+- 갱신일: 2026-12-24
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
 ## 실행 원칙
@@ -279,11 +279,12 @@ Files:
 
 ## 현재 인계
 
-- **최신 상태 (2026-12-23)**: `feat/e2e-encryption-recall` 브랜치(기준 커밋 `cc75d73`, `v0.1.6`)에서 Phase 10(v0.2.0) doc-driven 기준 문서 4종(`REQUIREMENTS.md`, `DESIGN.md`, `IMPLEMENT.md`, `MANUAL_TEST_CHECKLIST.md`) 계획을 작성했다. 코드 구현은 아직 시작하지 않았다.
-- **완료 항목**: Phase 0~9 및 v0.1.6 구현·자동 검증(90/90 통과) 완료. Phase 10 요구사항(`RQ-20`~`RQ-25`), 설계(`DC-15`~`DC-19`, 설계 10.1~10.6), 구현 단계(`Phase 10.1`~`10.5`), 수동 검증(`M-15`~`M-20`) 문서 정렬 완료.
-- **미결 사항 / 블로커**: 계획 단계 미결 없음 (`DC-15`~`DC-19` 모두 2026-12-23 확정). 사용자 지시에 따라 코드 구현은 착수하지 않고 대기 중. *(릴리스 직전 `superlucky84/daytrace` PUBLIC 전환+OIDC `--provenance` 재등록 vs PRIVATE 유지·`--provenance` 제외만 확인 필요)*
-- **다음 단계**: 사용자 착수 지시 시 문서 커밋 후 **Phase 10.1 (E2E 암호화 코어, 키체인 관리 및 v2 암호화 동기화)** 구현에 착수한다.
-- **기준 커밋 SHA**: `cc75d73` (`main`, `v0.1.6`) — 문서 커밋 전 워킹 트리 상태.
+- **최신 상태 (2026-12-24)**: `feat/e2e-encryption-recall` 브랜치에서 Phase 10.1(E2E 암호화)의 코드와 자동 테스트를 마쳤다. 구현은 `9407463`에 커밋했고, `test/crypto-sync.test.ts`·`test/key.test.ts`·`test/support/github.ts`와 `src/key.ts`·`src/sync/engine.ts`·`src/sync/vault.ts` 수정은 그 뒤의 변경이다. Phase 10.2~10.5는 착수 전이다.
+- **검증**: macOS에서 `npm run check` 122/122 통과. 실제 macOS Keychain, 실제 GitHub 저장소, Linux에서는 실행하지 않았다(`M-15`, `M-16`).
+- **미결 사항**:
+  - 릴리스 직전 `superlucky84/daytrace` PUBLIC 전환+OIDC `--provenance` 재등록 vs PRIVATE 유지·`--provenance` 제외 확인.
+- **테스트 주의**: CLI를 띄우는 테스트는 `test/support/env.ts`의 `guarded()`를 쓴다. 임시 `HOME`만으로는 로그인 Keychain과 `launchd`가 격리되지 않는다.
+- **다음 단계**: Phase 10.2(대화 본문 FTS). README의 암호화·`key` 명령 안내는 Phase 10.4 체크리스트에 있다.
 
 ## v0.1.1 npm 배포
 
@@ -385,20 +386,33 @@ Files:
 
 ---
 
-## Phase 10.1 — E2E 암호화 코어, 키체인 관리 및 v2 암호화 동기화: pending
+## Phase 10.1 — E2E 암호화 코어, 키체인 관리 및 v2 암호화 동기화: done
 
 Refs: RQ-09, RQ-15, RQ-20, RQ-21, RQ-25, DC-11, DC-12, DC-15, DC-16, M-15, M-16
 
 - **진입 조건**: Phase 9(`npm run check` 90/90 통과) 및 `DC-16`(복구 키 형식·클라우드 키 주입 계약) 확정 완료.
 - **구현 체크리스트**:
-  - [ ] Node 내장 `node:crypto` 기반 E2E 암호화 모듈(`src/core/crypto.ts`) 구현: `HKDF-SHA256` 용도별 하위 키(`encKey`/`pathKey`/`verifyKey`) 파생, `DT2E` 봉투(`AES-256-GCM`, 96-bit 랜덤 IV, 128-bit auth tag, AAD 경로 바인딩), `store.json` `key_fingerprint` 검증, 결정론적 HMAC 경로 생성(`events/<hmac16>/<YYYY-MM>.enc`, `blobs/<hmac32>.enc`, `archives/<YYYY>/<hmac32>.enc`).
-  - [ ] 키 저장·해석 모듈(`src/core/keychain.ts`) 구현: `DAYTRACE_KEY` 환경변수 → macOS Keychain(`security` CLI) → 비-macOS `$DAYTRACE_HOME/store.key`(`0600` 권한 검증) 우선순위, 및 `daytrace key init|unlock|verify|export` CLI 명령 연결(명령행 인자 키 전달 거부, `--json`/`doctor`/로그 키 노출 차단).
-  - [ ] `src/sync/gh-api.ts`, `src/sync/engine.ts`, `src/sync/archive.ts`, `src/retention.ts`를 v2 암호화 레이아웃(`store.json`, `manifest.enc`, `catalog.enc`, `events/<hmac16>/<YYYY-MM>.enc`, `blobs/<hmac32>.enc`, `archives/<YYYY>/<hmac32>.enc`)으로 전환한다. PUT 커밋 메시지를 고정 문자열 `'Sync'`로 익명화한다.
-  - [ ] 평문 업로드 금지 불변식(`encryption_key_missing` 시 원격 쓰기 차단 + Outbox 보류), 잘못된 키(`key_mismatch`) 및 평문 v1/암호화 v2 혼용(`store_version_mismatch`) 즉시 거부 가드를 구현한다.
-  - [ ] `setup`·`cloud-init`·`doctor`에 암호화 키 상태(`key_configured`, `key_source`, `store_schema`)를 연동한다(키 값 자체는 출력하지 않음).
-  - [ ] 새 머신 복구용 `sync --with-transcripts [--days N]` 선택 복원 옵션을 추가한다.
+  - [x] Node 내장 `node:crypto` 기반 E2E 암호화 모듈(`src/core/crypto.ts`) 구현: `HKDF-SHA256` 용도별 하위 키(`encKey`/`pathKey`/`verifyKey`) 파생, `DT2E` 봉투(`AES-256-GCM`, 96-bit 랜덤 IV, 128-bit auth tag, AAD 경로 바인딩), `store.json` `key_fingerprint` 검증, 결정론적 HMAC 경로 생성(`events/<hmac16>/<YYYY-MM>.enc`, `blobs/<hmac32>.enc`, `archives/<YYYY>/<hmac32>.enc`).
+  - [x] 키 저장·해석 모듈(`src/core/keychain.ts`) 구현: `DAYTRACE_KEY` 환경변수 → macOS Keychain(`security` CLI) → 비-macOS `$DAYTRACE_HOME/store.key`(`0600` 권한 검증) 우선순위, 및 `daytrace key init|unlock|verify|export` CLI 명령 연결(명령행 인자 키 전달 거부, `--json`/`doctor`/로그 키 노출 차단).
+  - [x] `src/sync/gh-api.ts`, `src/sync/engine.ts`, `src/sync/archive.ts`, `src/retention.ts`를 v2 암호화 레이아웃(`store.json`, `manifest.enc`, `catalog.enc`, `events/<hmac16>/<YYYY-MM>.enc`, `blobs/<hmac32>.enc`, `archives/<YYYY>/<hmac32>.enc`)으로 전환한다. PUT 커밋 메시지를 고정 문자열 `'Sync'`로 익명화한다.
+  - [x] 평문 업로드 금지 불변식(`encryption_key_missing` 시 원격 쓰기 차단 + Outbox 보류), 잘못된 키(`key_mismatch`) 및 평문 v1/암호화 v2 혼용(`store_version_mismatch`) 즉시 거부 가드를 구현한다.
+  - [x] `setup`·`cloud-init`·`doctor`에 암호화 키 상태(`key_configured`, `key_source`, `store_schema`)를 연동한다(키 값 자체는 출력하지 않음).
+  - [x] 새 머신 복구용 `sync --with-transcripts [--days N]` 선택 복원 옵션을 추가한다.
 - **기준 검증**: `npm run check` 전체 통과 + 새 단위 테스트 `test/crypto-sync.test.ts` (암·복호화 라운드트립, AAD 경로 변조/잘못된 키 거부, `store_version_mismatch` 차단, 키 미설정 시 Outbox 보류 및 PUT 0건, 409/422 동시 갱신 복호화→병합→재암호화, `git/trees` 유휴 동기화 PUT 0건, 모의 원격 저장소의 모든 파일명·내용·커밋 메시지에 평문 레포명·브랜치명·세션 ID·본문 0건 검증).
 - **종료 기준**: 모든 원격 동기화 경로가 v2 E2E 암호화를 강제하고, 키 없이는 단 1바이트도 원격에 업로드되지 않으며, 기존 테스트 스위트와 신규 암호화 테스트가 모두 통과한다.
+- **검증 결과 (2026-12-24, macOS, Node v24.22.1)**: `npm run check` 122/122 통과. 기준 검증 항목은 `test/crypto-sync.test.ts`(트리 API가 있을 때와 없을 때 모두), `key` 명령과 키 없는 `setup`·`sync`·`capture`·`doctor`는 `test/key.test.ts`가 확인한다. 빌드 결과물에 결함 13종(AAD 미결합, 평문 차단 제거, 커밋 메시지 노출, 영수증 유지, 헤더 경합 무시, `store_id` 고정 등)을 하나씩 넣어 모두 테스트가 실패하는 것도 확인했다.
+- **구현 중 확인**:
+  - `key unlock`이 프롬프트를 출력한 뒤에 에코를 꺼서, 바로 붙여넣은 복구 키가 화면에 보였다. 에코를 먼저 끄도록 고쳤고 `expect`가 있는 환경에서 실제 의사 터미널로 확인한다.
+  - (사용자 결정) 저장소를 지우고 같은 이름·키로 다시 만들면 두 번째 이후 컴퓨터가 이를 알 수 없어, 대화 원문을 다시 올리지 않고 Outbox도 0으로 표시했다. `store.json`에 만들 때마다 바뀌는 `store_id`를 추가하고, 마지막으로 확인한 헤더와 다르면 영수증을 버리고 다시 확인하게 했다(설계 10.1). 도중에 끊긴 첫 업로드도 이어서 진행한다. 0.2.0 게시 전이라 옮길 데이터는 없다.
+  - macOS에서 기존 테스트 3건이 실패하던 원인은 실경로와 심볼릭 링크 경로의 비교였다. `src/core/locate.ts`의 `repoAt`으로 해결했다.
+- **남은 수동 확인**: 실제 Keychain과 GitHub 저장소를 쓰는 `M-15`·`M-16`.
+
+Files:
+- `src/core/crypto.ts`, `src/core/keychain.ts`, `src/core/locate.ts`, `src/key.ts`, `src/sync/vault.ts` (new)
+- `src/ai/commands.ts`, `src/ai/provider.ts`, `src/capture.ts`, `src/cli.ts`, `src/core/redaction.ts`, `src/index.ts`, `src/retention.ts`, `src/setup.ts`, `src/skills/install.ts`, `src/sync/archive.ts`, `src/sync/engine.ts`, `src/sync/gh-api.ts` (modified)
+- `test/crypto-sync.test.ts`, `test/key.test.ts`, `test/support/env.ts`, `test/support/github.ts`, `test/support/guard.ts`, `test/support/store.ts` (new)
+- `test/bootstrap.test.ts`, `test/cli.test.ts`, `test/npx.test.ts`, `test/phase5.test.ts`, `test/phase6.test.ts`, `test/phase7.test.ts`, `test/recall-quality.test.ts`, `test/setup.test.ts`, `test/sync-cost.test.ts`, `test/sync.test.ts` (modified)
+- `docs/DESIGN.md`, `docs/IMPLEMENT.md` (modified)
 
 ## Phase 10.2 — 대화 본문 FTS5 색인 및 스니펫 기반 통합 Recall: pending
 
