@@ -170,6 +170,18 @@ export interface SearchResult {
   workstream: Workstream;
   score: number;
   matched_tokens: string[];
+  /** What was said about the query, best first. Empty when only the card matched. */
+  snippets: TurnSnippet[];
+}
+
+export interface TurnSnippet {
+  provider: AgentProvider;
+  session_id: string;
+  role: 'user' | 'assistant' | 'tool_call';
+  ts?: string;
+  text: string;
+  /** Reply to a short request, or the request behind a short reply. */
+  context?: { role: 'user' | 'assistant'; text: string };
 }
 
 export interface WorkspaceRootConfig {

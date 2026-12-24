@@ -153,10 +153,24 @@ export function query(
     const current = repoAt(store, machine);
     const enabled =
       args.includes('--ai-query') && current && store.getRepoPolicy(current.repo_id)?.policy === 'full';
-    const { mode, matches } = recall(store, text, enabled ? model : undefined, !!enabled);
+    const { mode, matches, snippets } = recall(store, text, enabled ? model : undefined, !!enabled);
+    const results = matches.map((w) => ({
+      ...locate(w),
+      files: (w.files ?? []).slice(0, 8),
+      commits: (w.commits ?? []).slice(0, 5),
+      snippets: snippets[w.workstream_id] ?? [],
+    }));
+    const evidence = (r: (typeof results)[number]) => [
+      ...r.snippets.flatMap((s) => [
+        '  > ' + [s.ts?.slice(0, 16).replace('T', ' '), s.role, s.text].filter(Boolean).join(' · '),
+        ...(s.context ? ['    ' + s.context.role + ' · ' + s.context.text] : []),
+      ]),
+      ...(r.files.length ? ['  Changed · ' + r.files.map((f) => f.path).join(', ')] : []),
+      ...r.commits.map((c) => '  Commit · ' + c.sha.slice(0, 8) + ' ' + c.subject),
+    ];
     return {
-      data: { mode, results: matches.map(locate) },
-      human: matches.map(render).join('\n\n') || 'No matches',
+      data: { mode, results },
+      human: matches.map((w, i) => [render(w), ...evidence(results[i]!)].join('\n')).join('\n\n') || 'No matches',
     };
   }
   const days = params.get('--days') ?? '7';

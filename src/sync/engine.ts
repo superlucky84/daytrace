@@ -60,16 +60,24 @@ export function showTranscript(store: DaytraceStore, cache: string, id: string, 
       .run('viewed:' + session.transcript_ref, String(Date.now()));
     return value;
   }
-  const value = fetchTranscript(openVault(connect()), file, session.transcript_ref, session);
+  const value = fetchTranscript(store, openVault(connect()), file, session.transcript_ref, session);
   if (!value) throw new Error('Transcript unavailable (HTTP 404)');
   return value;
 }
 
-/** Decrypt one stored conversation into the local cache. Undefined when the store has no copy. */
-function fetchTranscript(vault: Vault, file: string, ref: string, session: SessionRef) {
+/** Decrypt one stored conversation into the local cache and index. Undefined when the store has no copy. */
+function fetchTranscript(
+  store: DaytraceStore,
+  vault: Vault,
+  file: string,
+  ref: string,
+  session: SessionRef,
+) {
   const raw = vault.read(vault.transcriptPath(ref));
   if (!raw) return undefined;
   const { data, value } = resolveArchive(vault, raw, session);
+  // Before the file exists, so an interrupted restore is fetched again, not left unsearchable.
+  store.indexTranscript(value);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = file + '.' + randomUUID();
   fs.writeFileSync(temp, gzipSync(data), { mode: 0o600 });
@@ -99,7 +107,7 @@ export function pullTranscripts(
   for (const [ref, session] of wanted) {
     const file = archivePath(cache, ref);
     if (fs.existsSync(file)) result.present++;
-    else if (fetchTranscript((vault ??= openVault(remote)), file, ref, session)) result.restored++;
+    else if (fetchTranscript(store, (vault ??= openVault(remote)), file, ref, session)) result.restored++;
     else result.missing++;
   }
   return result;

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { SearchResult, Workstream } from '../core/types.js';
+import { searchTurns } from './turns.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -87,6 +88,51 @@ export function expandSearchTokens(rawQuery: string): ExpandedTokens {
   };
 }
 
+// Words that ask for a memory without naming it ("저번에 … 어디였지"). Conversations are
+// full of them, so they would outrank the words that do name it.
+const FILLER = new RegExp(
+  '^(저번|저번에|지난번|지난번에|예전|예전에|아까|그때|어디|어디서|어디에|언제|무엇|무슨|뭐가|뭐를|어떻게|그거|이거|저거|' +
+    '하던|하던거|손대던|관련|찾아줘|알려줘|보여줘|what|when|where|which|why|how|did|was|were|the|that|this|with|about)$' +
+    '|[했었았였쳤꿨됐왔갔](지|더라|던|던거|나|는지|던가)$',
+  'i',
+);
+
+function queryTokens(rawQuery: string) {
+  const { allTokens } = expandSearchTokens(rawQuery);
+  const named = allTokens.filter((t) => !FILLER.test(t));
+  const tokens = named.length ? named : allTokens;
+  return {
+    allTokens: tokens,
+    trigramTokens: tokens.filter((t) => [...t].length >= 3),
+    shortTokens: tokens.filter((t) => [...t].length === 2),
+    // "재시도는" occurs only where "재시도" does, so counting both would weigh it twice.
+    bodyTokens: tokens.filter((t) => stripKoreanSuffix(t) === t || !tokens.includes(stripKoreanSuffix(t))),
+  };
+}
+
+const CARD_TEXT =
+  "(title || ' ' || summary || ' ' || tags_text || ' ' || repos_text || ' ' || branches_text || ' ' || docs_text || ' ' || context_text)";
+
+/**
+ * What each word is worth when a card holds it: up to 2.5 for a word on a single card and
+ * close to 0 for a word on every card. Two-character words get no bm25 score, so their
+ * rarity is added here. Otherwise a passing mention in a conversation would beat a title.
+ */
+function cardCredits(db: DatabaseSync, tokens: readonly string[]) {
+  const total = Number(db.prepare('SELECT count(*) AS n FROM workstreams').get()!.n);
+  const count = db.prepare(`SELECT count(*) AS n FROM workstreams WHERE ${CARD_TEXT} LIKE ? ESCAPE '\\'`);
+  return new Map(
+    tokens.map((token) => {
+      const cards = Math.max(1, Number(count.get(`%${escapeLike(token)}%`)!.n));
+      const rarity = Math.log(1 + total / cards);
+      return [token, (2.5 * rarity) / Math.log(1 + Math.max(1, total)) + ([...token].length < 3 ? rarity : 0)];
+    }),
+  );
+}
+
+const CARD_COLUMNS =
+  'workstream_id, payload_json, title, summary, tags_text, repos_text, branches_text, docs_text, context_text, last_activity_at';
+
 interface CandidateRow {
   workstream_id: string;
   payload_json: string;
@@ -116,7 +162,7 @@ export function searchWorkstreams(
   const nowMs = options.nowMs ?? Date.now();
   const halfLifeDays = options.halfLifeDays ?? 30;
 
-  const { trigramTokens, shortTokens, allTokens } = expandSearchTokens(rawQuery);
+  const { trigramTokens, shortTokens, allTokens, bodyTokens } = queryTokens(rawQuery);
   if (allTokens.length === 0) return [];
 
   const byId = new Map<string, CandidateRow>();
@@ -156,24 +202,13 @@ export function searchWorkstreams(
     const likeConds = shortTokens
       .map(
         () =>
-          `(title || ' ' || summary || ' ' || tags_text || ' ' || repos_text || ' ' || branches_text || ' ' || docs_text || ' ' || context_text) LIKE ? ESCAPE '\\'`,
+          `${CARD_TEXT} LIKE ? ESCAPE '\\'`,
       )
       .join(' OR ');
     const params = shortTokens.map((t) => `%${escapeLike(t)}%`);
 
     const shortStmt = db.prepare(`
-      SELECT
-        workstream_id,
-        payload_json,
-        title,
-        summary,
-        tags_text,
-        repos_text,
-        branches_text,
-        docs_text,
-        context_text,
-        last_activity_at,
-        -0.5 AS bm25_score
+      SELECT ${CARD_COLUMNS}, 0 AS bm25_score
       FROM workstreams
       WHERE ${likeConds}
       ORDER BY last_activity_at DESC
@@ -188,7 +223,15 @@ export function searchWorkstreams(
     }
   }
 
-  const scored: SearchResult[] = [];
+  const body = searchTurns(db, bodyTokens);
+  const card = db.prepare(`SELECT ${CARD_COLUMNS}, 0 AS bm25_score FROM workstreams WHERE workstream_id=?`);
+  for (const [id] of [...body.matches].sort((a, b) => b[1].score - a[1].score).slice(0, 60)) {
+    const row = byId.has(id) ? undefined : (card.get(id) as unknown as CandidateRow | undefined);
+    if (row) byId.set(id, row);
+  }
+
+  const credits = cardCredits(db, allTokens);
+  const scored: Omit<SearchResult, 'snippets'>[] = [];
   for (const row of byId.values()) {
     const haystack = [
       row.title,
@@ -202,15 +245,17 @@ export function searchWorkstreams(
       .join(' ')
       .toLowerCase();
 
-    const matchedTokens = allTokens.filter((t) => haystack.includes(t.toLowerCase()));
+    const cardTokens = allTokens.filter((t) => haystack.includes(t.toLowerCase()));
+    const said = body.matches.get(row.workstream_id);
     const ageDays = Math.max(0, (nowMs - Number(row.last_activity_at)) / DAY_MS);
     const recencyBoost = 2.0 * Math.exp(-ageDays / halfLifeDays);
-    const score = -Number(row.bm25_score) + matchedTokens.length * 2.5 + recencyBoost;
+    const named = cardTokens.reduce((sum, t) => sum + credits.get(t)!, 0);
+    const score = -Number(row.bm25_score) + named + (said?.score ?? 0) + recencyBoost;
 
     scored.push({
       workstream: JSON.parse(row.payload_json) as Workstream,
       score,
-      matched_tokens: matchedTokens,
+      matched_tokens: allTokens.filter((t) => cardTokens.includes(t) || said?.tokens.has(t)),
     });
   }
 
@@ -219,5 +264,8 @@ export function searchWorkstreams(
     return b.workstream.last_activity_at - a.workstream.last_activity_at;
   });
 
-  return scored.slice(0, limit);
+  return scored.slice(0, limit).map((result) => {
+    const said = body.matches.get(result.workstream.workstream_id);
+    return { ...result, snippets: said ? body.snippets(said) : [] };
+  });
 }

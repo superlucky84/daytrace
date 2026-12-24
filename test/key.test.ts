@@ -178,6 +178,8 @@ it('uploads only after a key exists and restores on a second computer from one l
   assert.deepEqual(next.json(['sync', '--with-transcripts']).transcripts, { days: 30, restored: 1, present: 0, missing: 0 });
   const offline = next.run(['show', 'session-one', '--transcript', '--json'], { env: { FAIL_GH: '1' } });
   assert.ok(offline.out.includes(body), 'the conversation is readable offline');
+  const recalled = next.json(['recall', 'retry', '--fast'], { env: { FAIL_GH: '1' } });
+  assert.ok(recalled.results[0].snippets[0].text.includes(body), 'and searchable');
 
   assert.ok(w.calls().every((c) => !c.key && !JSON.stringify(c.args).includes('dtk1_')), 'gh never sees the key');
   assert.deepEqual([mac.leaks(key), next.leaks(key)], [[], []]);

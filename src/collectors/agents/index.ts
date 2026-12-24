@@ -239,6 +239,17 @@ function workstreamIdForSession(repoId: string, sessionId: string, existingWsId?
   return `ws-${slug}-${hash}`;
 }
 
+/** Index conversations cached before the body index existed. Runs once per database. */
+function indexCachedTranscripts(store: DaytraceStore, cacheDir: string) {
+  if (store.db.prepare("SELECT 1 FROM meta WHERE key='turns_indexed'").get()) return;
+  for (const name of fs.existsSync(cacheDir) ? fs.readdirSync(cacheDir) : []) {
+    const cached = name.endsWith('.json.gz') ? readDistilledTranscriptGz(path.join(cacheDir, name)) : null;
+    if (Array.isArray(cached?.turns) && !store.hasTranscript(cached.provider, cached.session_id))
+      store.indexTranscript(cached);
+  }
+  store.db.exec("INSERT OR REPLACE INTO meta VALUES ('turns_indexed','1')");
+}
+
 /**
  * Incrementally scans native logs of Claude Code, Codex CLI, and Antigravity (RQ-05),
  * distills Tier 2 `.json.gz` transcripts with secret redaction (DC-04),
@@ -247,6 +258,7 @@ function workstreamIdForSession(repoId: string, sessionId: string, existingWsId?
 export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<AgentLogsScanResult> {
   const { store, transcriptCacheDir, machineId, env } = options;
   const nowMs = options.nowMs ?? Date.now();
+  indexCachedTranscripts(store, transcriptCacheDir);
 
   const claudeFiles = discoverClaudeLogFiles(options.claudeRoot ?? defaultClaudeRoot());
   const codexFiles = discoverCodexLogFiles(options.codexHome ?? defaultCodexHome());
@@ -483,6 +495,7 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
 
     try {
       store.upsertWorkstream(incoming);
+      store.indexTranscript(mergedTranscript);
       if (repoPolicy === 'full' && env === 'local' && (options.queueSummaries ?? !!options.model))
         queueSummary(store, wsId, written.relRef, updatedMs, delta.turns, parsed.wasReset);
       const result = store.upsertEvents(events);

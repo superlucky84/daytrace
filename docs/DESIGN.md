@@ -441,46 +441,47 @@ capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 �
 #### 로컬 SQLite 스키마 확장 (`src/store/db.ts`, `fts_schema = 3`)
 - 로컬 SQLite에만 아래 테이블을 추가한다(원격 동기화 대상 아님 — 로컬 캐시 및 수집된 `DistilledTranscript`에서 자동 파생):
   ```sql
-  CREATE TABLE IF NOT EXISTS transcript_turns (
-    turn_pk INTEGER PRIMARY KEY AUTOINCREMENT,
+  CREATE TABLE IF NOT EXISTS transcript_sessions (
+    session_pk INTEGER PRIMARY KEY,
     provider TEXT NOT NULL,
     session_id TEXT NOT NULL,
-    turn_index INTEGER NOT NULL,
-    workstream_id TEXT,
     repo_id TEXT NOT NULL,
     branch TEXT,
+    updated_at TEXT NOT NULL,
+    UNIQUE(provider, session_id)
+  );
+  CREATE TABLE IF NOT EXISTS transcript_turns (
+    turn_pk INTEGER PRIMARY KEY,          -- session_pk * 1000 + 정제 대화 안의 순번
     role TEXT NOT NULL,
     ts TEXT,
-    content TEXT NOT NULL,
-    target TEXT NOT NULL DEFAULT '',
-    UNIQUE(provider, session_id, turn_index)
+    content TEXT NOT NULL,                -- user/assistant 텍스트, tool_call은 도구 이름
+    target TEXT NOT NULL                  -- tool_call의 대상 경로·명령
   );
-  CREATE INDEX IF NOT EXISTS idx_turns_ws ON transcript_turns(workstream_id, turn_index);
-  CREATE INDEX IF NOT EXISTS idx_turns_repo_target ON transcript_turns(repo_id, target);
-
+  CREATE VIEW IF NOT EXISTS transcript_turns_text AS
+    SELECT turn_pk, content || char(10) AS content, target || char(10) AS target FROM transcript_turns;
   CREATE VIRTUAL TABLE IF NOT EXISTS transcript_turns_fts USING fts5(
-    provider UNINDEXED,
-    session_id UNINDEXED,
-    turn_index UNINDEXED,
-    workstream_id UNINDEXED,
-    repo_id UNINDEXED,
-    content,
-    target,
-    tokenize='trigram'
+    content, target, content='transcript_turns_text', content_rowid='turn_pk', tokenize='trigram'
   );
+  CREATE VIRTUAL TABLE IF NOT EXISTS transcript_terms USING fts5vocab(transcript_turns_fts, 'row');
   ```
+- **구조를 정한 이유 (2026-12-24 구현 중 측정)**:
+  - 본문을 색인에 다시 저장하지 않도록 FTS가 뷰를 참조한다(external content). `compact`는 FTS5의 `rebuild`로 재구축한다.
+  - 2글자 토큰은 trigram으로 찾을 수 없다. `LIKE`는 대화 전체를 읽어 5만 턴에서 토큰당 약 15ms가 걸리고 턴 수에 비례해 늘어난다. 대신 `transcript_terms`에서 그 두 글자로 시작하는 trigram을 모아 `MATCH`한다(같은 조건 약 0.3ms, 결과 동일). 문장 끝의 두 글자도 trigram이 되도록 뷰가 줄바꿈 하나를 덧붙인다. 카드 검색(`workstreams`)은 행이 적어 `LIKE`를 유지한다.
+  - 대화는 최근 400턴만 남는 이동 창이라 순번이 밀린다. 순번은 "현재 정제 대화 안의 위치"로 정의하고, 저장할 때 앞에서부터 같은 행은 두고 달라진 지점부터 바꾼다. 색인은 항상 로컬 캐시 사본과 같은 내용이다.
+  - `workstream_id`는 저장하지 않고 검색할 때 `session_links`로 찾는다. 세션이 다른 Workstream으로 묶이면 저장한 값이 틀려지기 때문이다.
 - **색인 시점**:
-  1. `scanAgentLogs`가 `DistilledTranscript`를 저장/갱신할 때 변경된 턴을 `transcript_turns` 및 `transcript_turns_fts`에 트랜잭션으로 upsert한다.
+  1. `scanAgentLogs`가 `DistilledTranscript`를 저장/갱신할 때 카드·커서와 같은 트랜잭션에서 색인한다.
   2. `showTranscript`(Lazy Fetch) 또는 `sync --with-transcripts`로 원격에서 정제 대화를 내려받아 복호화할 때도 자동 색인한다.
   3. `compact` 실행 시 `workstreams_fts`와 함께 `transcript_turns_fts`도 재구축한다.
-  4. `gc`로 로컬 `.json.gz` 캐시를 정리할 때 `transcript_turns`의 해당 세션 행도 선택적으로 유지하거나 정리 정책과 일치시킨다(기본: 90일 캐시 정리 전까지 로컬 검색 가능, 원격 복원 시 재색인).
-- **통합 Recall 점수화 및 스니펫 반환 (`src/store/search.ts`, `src/ai/commands.ts`)**:
-  - 기존 `expandSearchTokens`(한국어 조사 스트리핑 + 3글자 이상 `trigram` + 2글자 `LIKE ... ESCAPE '\\'`)를 `workstreams_fts`와 `transcript_turns_fts` 양쪽에 동일하게 적용한다.
-  - `transcript_turns`에서 매칭된 행은 `workstream_id`(없으면 `session_links` 조인)로 그룹화해 기존 Workstream 점수에 합산한다(카드에만 있는 경우와 대화 본문에서만 매칭된 경우 모두 상위 노출).
-  - 각 매칭 Workstream마다 상위 **1~3개 대화 스니펫**을 반환한다:
-    - 매칭 턴의 `role`, `ts`, 키워드 중심 발췌(앞뒤 문맥 최대 240자, 필요 시 인접 턴 1개 포함)
+  4. `gc`가 로컬 `.json.gz` 사본을 정리하면 색인도 함께 지운다. 정리된 대화는 카드로만 검색되며, `show --transcript` 등으로 복원하면 다시 색인된다.
+  5. 이전 버전의 DB를 처음 열었을 때는 이미 있는 로컬 사본을 다음 수집(`scanAgentLogs`)이 한 번 색인한다.
+- **통합 Recall 점수화 및 스니펫 반환 (`src/store/search.ts`, `src/store/turns.ts`, `src/ai/commands.ts`)**:
+  - `expandSearchTokens`(한국어 조사 스트리핑)의 토큰을 카드와 본문 양쪽에 적용한다. "저번에", "어디였지", "고쳤지"처럼 찾는 대상을 말하지 않는 낱말은 다른 토큰이 있을 때 뺀다. 대화 본문에는 이런 말이 많아 순위를 흐린다.
+  - 본문에서 매칭된 세션을 `session_links`로 Workstream에 모아 기존 카드 점수에 더한다. 토큰마다 `ln(1 + 전체 세션 수 / 매칭 세션 수)`를 더하므로, 드문 키워드 하나가 흔한 낱말 여러 개보다 앞선다. 카드의 토큰당 가산점(2.5)에도 카드 기준 희소도를 곱한다. 고정 점수로 두면 모든 카드에 있는 낱말 두 개가 본문의 드문 키워드를 이긴다. 2글자 토큰은 카드에서 bm25 점수를 받지 못하므로 희소도를 따로 더해, 제목에 있는 작업이 대화에서 스치듯 언급한 작업보다 앞서게 한다.
+  - 각 매칭 Workstream마다 상위 **1~3개 대화 스니펫**(`snippets`)을 반환한다:
+    - 매칭 턴의 `provider`, `session_id`, `role`, `ts`, 키워드 중심 발췌(최대 240자). 매칭 턴이 80자보다 짧으면 인접 턴 1개를 `context`로 붙인다.
     - 해당 Workstream의 최근 변경 파일(`files`, 최대 8개), 최근 커밋(`commits`, 최대 5개), 브랜치 상태를 함께 출력한다.
-  - **백그라운드 AI 비의존**: `ai_provider`가 `none`이거나 미설정이어도 `recall`은 위 스니펫 + 변경 파일·커밋·브랜치를 즉시 반환하며, 에이전트 스킬은 이 결과를 직접 읽어 사용자에게 답변한다.
+  - **백그라운드 AI 비의존**: `ai_provider`가 `none`이거나 미설정이어도 `recall`은 위 스니펫 + 변경 파일·커밋·브랜치를 즉시 반환하며, 에이전트 스킬은 이 결과를 직접 읽어 사용자에게 답변한다. `--ai-query`로 모델에 보내는 후보 카드에는 스니펫을 넣지 않는다.
 
 ### 10.4 `branches` 및 `trace` CLI 인터페이스 (`RQ-23`, `DC-18`)
 

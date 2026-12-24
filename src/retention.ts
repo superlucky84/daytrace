@@ -45,7 +45,9 @@ export function compact(store: DaytraceStore) {
   try {
     store.db.exec(`DELETE FROM workstreams_fts;
  INSERT INTO workstreams_fts(${columns}) SELECT ${columns} FROM workstreams;
- INSERT INTO workstreams_fts(workstreams_fts) VALUES('optimize'); COMMIT`);
+ INSERT INTO workstreams_fts(workstreams_fts) VALUES('optimize');
+ INSERT INTO transcript_turns_fts(transcript_turns_fts) VALUES('rebuild');
+ INSERT INTO transcript_turns_fts(transcript_turns_fts) VALUES('optimize'); COMMIT`);
   } catch (error) {
     store.db.exec('ROLLBACK');
     throw error;
@@ -201,6 +203,7 @@ export function retain(
       }
       put(store, 'sent:' + remote.repo + ':' + ref, digest(source.data));
       fs.unlinkSync(file);
+      store.dropTranscript(session.provider, session.session_id);
     }
     changed++;
   }

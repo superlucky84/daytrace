@@ -1,6 +1,6 @@
 # daytrace — 구현 계획
 
-- 상태: v0.1.6 구현 완료 후 2026-12-22 운영 중단·npm unpublish. 2026-12-23 **Phase 10(v0.2.0: 단일 저장소 E2E 전체 암호화 + 체감 핵심 개선)** 계획 및 결정 체크리스트(`DC-15`~`DC-19`) 확정 완료 (`feat/e2e-encryption-recall` 브랜치). **Phase 10.1 구현·자동 검증 완료, Phase 10.2 착수 전**
+- 상태: v0.1.6 구현 완료 후 2026-12-22 운영 중단·npm unpublish. 2026-12-23 **Phase 10(v0.2.0: 단일 저장소 E2E 전체 암호화 + 체감 핵심 개선)** 계획 및 결정 체크리스트(`DC-15`~`DC-19`) 확정 완료 (`feat/e2e-encryption-recall` 브랜치). **Phase 10.1·10.2 구현·자동 검증 완료, Phase 10.3 착수 전**
 - 갱신일: 2026-12-24
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -279,12 +279,12 @@ Files:
 
 ## 현재 인계
 
-- **최신 상태 (2026-12-24)**: `feat/e2e-encryption-recall` 브랜치에서 Phase 10.1(E2E 암호화)의 코드와 자동 테스트를 마쳤다. 구현은 `9407463`에 커밋했고, `test/crypto-sync.test.ts`·`test/key.test.ts`·`test/support/github.ts`와 `src/key.ts`·`src/sync/engine.ts`·`src/sync/vault.ts` 수정은 그 뒤의 변경이다. Phase 10.2~10.5는 착수 전이다.
-- **검증**: macOS에서 `npm run check` 122/122 통과. 실제 macOS Keychain, 실제 GitHub 저장소, Linux에서는 실행하지 않았다(`M-15`, `M-16`).
+- **최신 상태 (2026-12-24)**: `feat/e2e-encryption-recall` 브랜치에서 Phase 10.1(E2E 암호화, `6f344b4`까지 커밋)과 Phase 10.2(대화 본문 검색)의 코드와 자동 테스트를 마쳤다. Phase 10.3~10.5는 착수 전이다.
+- **검증**: macOS에서 타입 검사·빌드·테스트 131/131 통과. 실제 macOS Keychain, 실제 GitHub 저장소, Linux, 실제 대화 기록에서는 실행하지 않았다(`M-15`~`M-17`).
 - **미결 사항**:
   - 릴리스 직전 `superlucky84/daytrace` PUBLIC 전환+OIDC `--provenance` 재등록 vs PRIVATE 유지·`--provenance` 제외 확인.
 - **테스트 주의**: CLI를 띄우는 테스트는 `test/support/env.ts`의 `guarded()`를 쓴다. 임시 `HOME`만으로는 로그인 Keychain과 `launchd`가 격리되지 않는다.
-- **다음 단계**: Phase 10.2(대화 본문 FTS). README의 암호화·`key` 명령 안내는 Phase 10.4 체크리스트에 있다.
+- **다음 단계**: Phase 10.3(`branches`·`trace`·정책 fail-closed). `trace`는 `transcript_turns.target`과 `transcript_sessions.repo_id`를 쓸 수 있다. README의 암호화·`key`·본문 검색 안내는 Phase 10.4 체크리스트에 있다.
 
 ## v0.1.1 npm 배포
 
@@ -414,19 +414,31 @@ Files:
 - `test/bootstrap.test.ts`, `test/cli.test.ts`, `test/npx.test.ts`, `test/phase5.test.ts`, `test/phase6.test.ts`, `test/phase7.test.ts`, `test/recall-quality.test.ts`, `test/setup.test.ts`, `test/sync-cost.test.ts`, `test/sync.test.ts` (modified)
 - `docs/DESIGN.md`, `docs/IMPLEMENT.md` (modified)
 
-## Phase 10.2 — 대화 본문 FTS5 색인 및 스니펫 기반 통합 Recall: pending
+## Phase 10.2 — 대화 본문 FTS5 색인 및 스니펫 기반 통합 Recall: done
 
 Refs: RQ-04, RQ-10, RQ-19, RQ-22, DC-17, M-17
 
 - **진입 조건**: Phase 10.1 완료 및 전체 자동 테스트 통과.
 - **구현 체크리스트**:
-  - [ ] `src/store/db.ts`에 `transcript_turns` 및 `transcript_turns_fts`(`tokenize='trigram'`) 테이블과 `fts_schema = 3` 자동 마이그레이션을 추가한다.
-  - [ ] `scanAgentLogs`(`src/collectors/agents/index.ts`), `showTranscript`·`sync --with-transcripts`(`src/sync/engine.ts`), `compact`(`src/retention.ts`)에서 정제 대화 턴(`user`/`assistant` 텍스트 + `tool_call` `name`/`target`)을 트랜잭션으로 자동 색인·재구축하도록 연결한다.
-  - [ ] `src/store/search.ts`의 검색 엔진을 확장해 `workstreams_fts`와 `transcript_turns_fts`를 한국어 조사 스트리핑 + 3글자 `trigram` + 2글자 `LIKE`로 통합 검색하고 Workstream 단위로 점수를 합산한다.
-  - [ ] 매칭된 Workstream마다 키워드 중심 대화 스니펫(최대 3건, `role`·`ts`·발췌문)과 최근 변경 파일(`files`, 최대 8개)·최근 커밋(`commits`, 최대 5개)·브랜치 상태를 함께 반환하도록 `src/ai/commands.ts`의 `recall`(사람용 출력 및 `--json`)을 개편한다.
-  - [ ] `ai_provider` 미설정 시에도 본문 FTS + 스니펫 결과만으로 완결된 응답을 제공함을 확인한다.
+  - [x] `src/store/db.ts`에 `transcript_turns` 및 `transcript_turns_fts`(`tokenize='trigram'`) 테이블과 `fts_schema = 3` 자동 마이그레이션을 추가한다.
+  - [x] `scanAgentLogs`(`src/collectors/agents/index.ts`), `showTranscript`·`sync --with-transcripts`(`src/sync/engine.ts`), `compact`(`src/retention.ts`)에서 정제 대화 턴(`user`/`assistant` 텍스트 + `tool_call` `name`/`target`)을 트랜잭션으로 자동 색인·재구축하도록 연결한다.
+  - [x] `src/store/search.ts`의 검색 엔진을 확장해 `workstreams_fts`와 `transcript_turns_fts`를 한국어 조사 스트리핑 + 3글자 `trigram` + 2글자 검색(카드 `LIKE`, 본문 trigram 접두 조회)으로 통합 검색하고 Workstream 단위로 점수를 합산한다.
+  - [x] 매칭된 Workstream마다 키워드 중심 대화 스니펫(최대 3건, `role`·`ts`·발췌문)과 최근 변경 파일(`files`, 최대 8개)·최근 커밋(`commits`, 최대 5개)·브랜치 상태를 함께 반환하도록 `src/ai/commands.ts`의 `recall`(사람용 출력 및 `--json`)을 개편한다.
+  - [x] `ai_provider` 미설정 시에도 본문 FTS + 스니펫 결과만으로 완결된 응답을 제공함을 확인한다.
 - **기준 검증**: `npm run check` 전체 통과 + 새 테스트 `test/transcript-fts.test.ts` (카드 메타데이터에 없고 대화 중간 턴에만 등장하는 키워드 예: `real-deploy-guard` 및 한국어 조사 변형·2글자 토큰 검색 적중, 스니펫·변경 파일·커밋 반환, `show --transcript` / `sync --with-transcripts` 복원 직후 본문 검색 적중, `compact` 재구축 일관성, `ai_provider` 미설정 상태 정상 동작).
 - **종료 기준**: 대화 본문에만 존재하는 키워드가 50ms 이내에 스니펫·변경 파일·커밋과 함께 검색되고, 기존 `recall` 호환성과 테스트가 모두 유지된다.
+- **검증 결과 (2026-12-24, macOS, Node v24.22.1)**: 타입 검사·빌드·전체 테스트 131/131 통과(`npm run check`와 같은 항목을 나눠 동시에 실행). `test/transcript-fts.test.ts`가 기준 검증 항목을 확인하고, `test/key.test.ts`가 실제 CLI로 두 번째 컴퓨터의 복원 → `recall` 스니펫까지 확인한다. 빌드 결과물에 결함 12종(색인 누락, `gc`·`compact` 미연결, 희소도 제거 등)을 하나씩 넣어 모두 테스트가 실패하는 것도 확인했다.
+- **응답 시간**: 합성 대화 1,000세션·10만 턴(DB 약 103MB)에서 본문에만 있는 키워드는 중앙값 약 2ms, 6단어 질의는 약 23ms, 전체 최댓값 31ms였다. 정식 벤치마크는 Phase 10.4에서 `docs/evidence/phase10/RESULTS.md`에 남긴다.
+- **구현 중 결정**:
+  - 테이블 이름은 `DC-17` 그대로이고 세부 구조는 측정 결과로 바꿨다(설계 10.3 "구조를 정한 이유"). 확정안의 2글자 `LIKE`는 본문에서 trigram 접두 조회로 대신한다.
+  - 카드의 토큰당 가산점에도 희소도를 곱한다. 여러 낱말로 찾을 때 기존 `recall`의 순서가 달라질 수 있다. 모든 카드에 있는 낱말이 드문 키워드를 이기던 문제 때문이다.
+  - `recall` 결과의 `files`는 8개, `commits`는 5개로 줄였다. 전체 목록은 `show`에 있다.
+- **남은 일**: 스킬·`agents help`·README 안내는 Phase 10.4, 실제 기록으로 하는 확인은 `M-17`.
+
+Files:
+- `src/store/turns.ts`, `test/transcript-fts.test.ts` (new)
+- `src/ai/commands.ts`, `src/ai/pipeline.ts`, `src/collectors/agents/index.ts`, `src/core/types.ts`, `src/retention.ts`, `src/store/db.ts`, `src/store/search.ts`, `src/sync/engine.ts` (modified)
+- `test/key.test.ts`, `docs/DESIGN.md`, `docs/IMPLEMENT.md` (modified)
 
 ## Phase 10.3 — 브랜치 한눈에 보기(`branches`), 파일 역추적(`trace`) 및 정책 fail-closed 보강: pending
 

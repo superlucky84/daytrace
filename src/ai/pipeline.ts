@@ -153,7 +153,10 @@ export function summarize(
 }
 
 export function recall(store: DaytraceStore, query: string, model?: Model, allowQuery = false) {
-  const matches = store.search(query.slice(0, 512), { limit: TOP_K }).map((r) => r.workstream);
+  const found = store.search(query.slice(0, 512), { limit: TOP_K });
+  const matches = found.map((r) => r.workstream);
+  // Conversation text is for the caller only. The model below sees cards.
+  const snippets = Object.fromEntries(found.map((r) => [r.workstream.workstream_id, r.snippets]));
   const choices = model && matches.every((w) => shareable(store, w)) ? matches : [];
   const index = choices.length
     ? ask(model, 'Recall: select the best matching candidate. Return {"index":zero-based integer}.', {
@@ -165,5 +168,6 @@ export function recall(store: DaytraceStore, query: string, model?: Model, allow
   return {
     mode: best ? 'ai' : 'fast',
     matches: best ? [best, ...matches.filter((w) => w !== best)] : matches,
+    snippets,
   };
 }

@@ -13,7 +13,9 @@ import type {
   SearchResult,
   Workstream,
 } from '../core/types.js';
+import type { DistilledTranscript } from '../collectors/agents/distiller.js';
 import { searchWorkstreams, type SearchOptions } from './search.js';
+import { dropTranscript, hasTranscript, indexTranscript, TURNS_SQL } from './turns.js';
 
 export interface UpsertEventsResult {
   inserted: number;
@@ -157,7 +159,7 @@ export class DaytraceStore {
       this.db.exec('PRAGMA journal_mode = WAL;');
     }
     this.db.exec('PRAGMA foreign_keys = ON;');
-    this.db.exec(SCHEMA_SQL);
+    this.db.exec(SCHEMA_SQL + TURNS_SQL);
     if (!this.db.prepare("SELECT 1 FROM meta WHERE key='links_v1'").get()) {
       this.db.exec(`INSERT OR IGNORE INTO session_links
         SELECT json_extract(s.value,'$.provider'),json_extract(s.value,'$.session_id'),w.workstream_id
@@ -168,9 +170,17 @@ export class DaytraceStore {
     this.migrateContextIndex();
   }
 
-  /** Phase 9: index commit subjects, file paths and prompts. Older databases rebuild once. */
+  /**
+   * Version 2 indexes commit subjects, file paths and prompts, and older databases rebuild
+   * once. Version 3 adds the conversation index, which the next scan fills from the cache.
+   */
   private migrateContextIndex() {
-    if (this.db.prepare("SELECT 1 FROM meta WHERE key='fts_schema' AND value='2'").get()) return;
+    const version = this.db.prepare("SELECT value FROM meta WHERE key='fts_schema'").get()?.value;
+    if (version === '3') return;
+    if (version === '2') {
+      this.db.exec("INSERT OR REPLACE INTO meta VALUES ('fts_schema','3')");
+      return;
+    }
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const columns = this.db.prepare('PRAGMA table_info(workstreams)').all().map((c) => String(c.name));
@@ -187,7 +197,7 @@ export class DaytraceStore {
           workstream_id UNINDEXED, title, summary, tags_text, repos_text, branches_text, docs_text,
           context_text, tokenize='trigram');
         INSERT INTO workstreams_fts(${FTS_COLUMNS}) SELECT ${FTS_COLUMNS} FROM workstreams;
-        INSERT OR REPLACE INTO meta VALUES ('fts_schema','2');
+        INSERT OR REPLACE INTO meta VALUES ('fts_schema','3');
         COMMIT`);
     } catch (error) {
       this.db.exec('ROLLBACK');
@@ -416,6 +426,20 @@ export class DaytraceStore {
 
   search(rawQuery: string, options?: SearchOptions): SearchResult[] {
     return searchWorkstreams(this.db, rawQuery, options);
+  }
+
+  /** Make a conversation searchable. Call it whenever its local copy is written. */
+  indexTranscript(transcript: DistilledTranscript): void {
+    indexTranscript(this.db, transcript);
+  }
+
+  hasTranscript(provider: string, sessionId: string): boolean {
+    return hasTranscript(this.db, provider, sessionId);
+  }
+
+  /** Call it whenever the local copy of a conversation is evicted. */
+  dropTranscript(provider: string, sessionId: string): void {
+    dropTranscript(this.db, provider, sessionId);
   }
 
   setMachinePath(record: MachinePathRecord): void {
