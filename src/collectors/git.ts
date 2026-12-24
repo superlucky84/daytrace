@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { withEventId } from '../core/event-id.js';
+import { rootPolicy, stricter } from '../core/policy.js';
 import { redactText } from '../core/redaction.js';
 import {
   SUMMARY_RANK,
@@ -33,7 +35,11 @@ export interface BranchSnapshot {
   /** First scan that observed this branch; keeps catalog timestamps stable between scans. */
   first_seen_at?: number;
   commits?: CommitRef[];
+  /** Clone that last held this branch. */
+  clone?: string;
 }
+
+export const branchCursorKey = (repoId: string) => `git-branches:${repoId}`;
 
 export interface MergedPrInfo {
   number: number;
@@ -59,6 +65,8 @@ export interface ScanGitRepoOptions {
   env: EnvKind;
   policy: SyncPolicy;
   profile?: WorkspaceProfile;
+  /** Given when the caller has already recorded this clone. */
+  repoId?: string;
   nowMs?: number;
   maxRecentCommits?: number;
   ghPrLookup?: GhPrLookup;
@@ -68,7 +76,10 @@ export interface RepoScanResult {
   repo_id: string;
   repo_path: string;
   default_branch: string;
+  /** The policy in effect: the strictest of every clone, its folder and any host rule. */
   policy: SyncPolicy;
+  /** Why `policy` is stricter than this clone's own folder. */
+  restricted_by?: 'host' | 'clone_or_flag';
   active_branches: string[];
   deleted_branches: Array<{
     branch: string;
@@ -667,28 +678,42 @@ function deterministicWorkstreamId(repoId: string, branchOrDefault: string): str
 }
 
 export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
-  const { store, repoPath, machineId, env, policy } = options;
-  const profile: WorkspaceProfile = options.profile ?? (policy === 'full' ? 'personal' : 'work');
+  const { store, repoPath, machineId, env } = options;
+  const here = path.resolve(repoPath);
   const nowMs = options.nowMs ?? Date.now();
   const maxRecentCommits = options.maxRecentCommits ?? 15;
   const nowIso = new Date(nowMs).toISOString();
 
-  const { repoId } = resolveRepoIdentity(repoPath);
+  const repoId = options.repoId ?? resolveRepoIdentity(repoPath).repoId;
   const defaultBranch = detectDefaultBranch(repoPath);
 
   // Register machine-specific local path mapping and repo security policy (M-2)
-  store.setMachinePath({
-    machine_id: machineId,
-    repo_id: repoId,
-    local_path: path.resolve(repoPath),
-    updated_at: nowMs,
-  });
-  store.setRepoPolicy({
-    repo_id: repoId,
-    profile,
-    policy,
-    updated_at: nowMs,
-  });
+  if (!options.repoId)
+    store.recordClone({
+      machine_id: machineId,
+      repo_id: repoId,
+      local_path: here,
+      profile: options.profile ?? (options.policy === 'full' ? 'personal' : 'work'),
+      policy: options.policy,
+      updated_at: nowMs,
+    });
+  const policy = stricter(store.getRepoPolicy(repoId)?.policy, options.policy);
+
+  // Other clones of this repository. A branch that is missing here may still live in one of them.
+  const siblings = store
+    .clonesOnDisk(machineId)
+    .filter((clone) => clone.repo_id === repoId && clone.local_path !== here)
+    .map((clone) => clone.local_path);
+  const siblingBranches = new Map<string, Set<string>>();
+  const cloneHolding = (branch: string) =>
+    siblings.find((dir) => {
+      let names = siblingBranches.get(dir);
+      if (!names) {
+        names = new Set(runGit(dir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])?.split('\n'));
+        siblingBranches.set(dir, names);
+      }
+      return names.has(branch);
+    });
 
   // Scan docatlas files directly from filesystem (shared docs/* + git-ignored .docatlas/private/*)
   const scannedDocs = scanDocatlasDocs(repoPath);
@@ -714,7 +739,7 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
   }
 
   // Load previous branch snapshot from scan_cursors
-  const snapshotKey = `git-branches:${repoId}`;
+  const snapshotKey = branchCursorKey(repoId);
   const prevCursor = store.getScanCursor(snapshotKey);
   const prevBranchesObj =
     (prevCursor?.meta_json.branches as Record<string, BranchSnapshot> | undefined) ?? {};
@@ -829,10 +854,13 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
 
   // Detect deleted branches (from previous snapshot + reflog short-lived branches)
   const deletedSnapshots: BranchSnapshot[] = [];
+  const elsewhere = new Map<string, BranchSnapshot>();
   for (const [branchName, prevSnap] of branchScanFailed ? [] : prevBranches) {
     if (branchName === defaultBranch) continue;
     if (!activeBranchSet.has(branchName)) {
-      deletedSnapshots.push(prevSnap);
+      const clone = cloneHolding(branchName);
+      if (clone) elsewhere.set(branchName, { ...prevSnap, clone });
+      else deletedSnapshots.push(prevSnap);
     }
   }
 
@@ -852,7 +880,7 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
   );
   for (const rSnap of reflogSnaps) {
     const key = `${rSnap.branch}:${rSnap.head_sha}`;
-    if (!processedDeletedSet.has(key)) {
+    if (!processedDeletedSet.has(key) && !cloneHolding(rSnap.branch)) {
       deletedSnapshots.push(rSnap);
     }
   }
@@ -862,11 +890,13 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
 
   const deletedResults: RepoScanResult['deleted_branches'] = [];
   for (const dSnap of deletedSnapshots) {
+    // Only the clone that held the branch is sure to have its commits.
+    const holder = dSnap.clone && siblings.includes(dSnap.clone) ? dSnap.clone : undefined;
     const classification = classifyDeletedBranch(
-      repoPath,
+      holder ?? repoPath,
       repoId,
       dSnap,
-      defaultBranch,
+      holder ? detectDefaultBranch(holder) : defaultBranch,
       effectivePrLookup,
     );
     const kind = classification.state === 'merged_deleted' ? 'branch_merged' : 'branch_deleted';
@@ -980,7 +1010,10 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
     byte_offset: currentBranches.size,
     mtime_ms: nowMs,
     meta_json: {
-      branches: Object.fromEntries(currentBranches.entries()),
+      branches: Object.fromEntries([
+        ...elsewhere,
+        ...[...currentBranches].map(([name, snap]) => [name, { ...snap, clone: here }] as const),
+      ]),
       processed_deleted: [...processedDeletedSet].slice(-200),
     },
   });
@@ -991,6 +1024,9 @@ export function scanGitRepo(options: ScanGitRepoOptions): RepoScanResult {
     repo_path: path.resolve(repoPath),
     default_branch: defaultBranch,
     policy,
+    ...(policy === options.policy
+      ? {}
+      : { restricted_by: store.hostPolicy(repoId) === policy ? ('host' as const) : ('clone_or_flag' as const) }),
     active_branches: [...currentBranches.keys()].sort(),
     deleted_branches: deletedResults,
     docs_found: scannedDocs.length,
@@ -1008,23 +1044,53 @@ export interface ScanWorkspacesOptions {
   nowMs?: number;
   enableGhPrLookup?: boolean;
   ghPrLookup?: GhPrLookup;
+  /** Every folder rule that applies, when it is more than the folders being scanned. */
+  roots?: readonly WorkspaceRootConfig[];
+  /** A policy from the command line and the folders it was given for. */
+  flag?: { policy: SyncPolicy; folders: ReadonlySet<string> };
+  /** --force-policy: registered folders, whose rules still hold after earlier restrictions are dropped. */
+  release?: readonly WorkspaceRootConfig[];
 }
 
 export function scanWorkspaces(options: ScanWorkspacesOptions): RepoScanResult[] {
-  const repos: DiscoveredRepo[] = discoverGitRepos(options.workspaces);
+  const { store, machineId, flag, release } = options;
+  const repos = discoverGitRepos(options.workspaces).map((repo: DiscoveredRepo) => ({
+    ...repo,
+    repoId: resolveRepoIdentity(repo.repoPath).repoId,
+    flagged: !!flag?.folders.has(repo.workspaceRoot),
+  }));
   const prLookup =
     options.ghPrLookup ?? (options.enableGhPrLookup ? defaultGhPrLookup : undefined);
 
+  // Record every clone before scanning any: the strictest decides for all, whatever the order.
+  if (release)
+    store.releasePolicies(machineId, new Set(repos.filter((r) => r.flagged).map((r) => r.repoId)), (dir) =>
+      rootPolicy(release, dir),
+    );
+  store.forgetMissingClones(machineId);
+  for (const repo of repos)
+    store.recordClone({
+      machine_id: machineId,
+      repo_id: repo.repoId,
+      local_path: path.resolve(repo.repoPath),
+      profile: repo.profile,
+      policy: repo.policy,
+      ...(flag && repo.flagged && !release ? { pinned: flag.policy } : {}),
+      updated_at: options.nowMs ?? Date.now(),
+    });
+  store.applyPolicies(machineId, options.roots ?? options.workspaces);
+
   return repos.map((repo) =>
     scanGitRepo({
-      store: options.store,
+      store,
       repoPath: repo.repoPath,
-      machineId: options.machineId,
+      repoId: repo.repoId,
+      machineId,
       env: options.env,
       profile: repo.profile,
       policy: repo.policy,
       nowMs: options.nowMs,
-      ghPrLookup: repo.policy === 'local-only' ? undefined : prLookup,
+      ghPrLookup: prLookup,
     }),
   );
 }

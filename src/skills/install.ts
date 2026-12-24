@@ -60,7 +60,7 @@ export function installSkills(repo: string, account?: string, publishTo?: Vault)
   const body = [
     '---',
     'name: daytrace',
-    'description: Look up past work with Daytrace only when the user asks about earlier work, such as where they left off, what they did last time or last week, why something was changed, or to continue previous work ("저번에 하던 거 어디였지?", "지난주에 왜 이렇게 바꿨더라?"), or asks for a handoff note; also before a temporary cloud VM without Claude Code hooks closes. Not for ordinary tasks that name the files or bugs to work on, because collection is automatic.',
+    'description: Look up past work with Daytrace only when the user asks about earlier work, such as where they left off, what they did last time or last week, why something was changed, or to continue previous work ("저번에 하던 거 어디였지?", "작업하던 브랜치 뭐였지?", "이 파일 왜 이렇게 바꿨더라?"), or asks for a handoff note; also before a temporary cloud VM without Claude Code hooks closes. Not for ordinary tasks that name the files or bugs to work on, because collection is automatic.',
     '---',
     marker,
     '# Daytrace',
@@ -71,7 +71,7 @@ export function installSkills(repo: string, account?: string, publishTo?: Vault)
       '. Authentication: ' +
       (account ?? 'authorized active GitHub account') +
       '.',
-    `When the user asks about earlier work, search first: ${cli} recall "query" --json for a topic, error, file or decision, or ${cli} recent --json for what they were doing (add --repo REPO_ID such as github.com/OWNER/NAME to stay in one repository, --days N to narrow). Open the matching result with ${cli} show ID --json, and read ${cli} show SESSION_ID --transcript only when the conversation itself is needed. Add --fast to skip the remote refresh.`,
+    `When the user asks about earlier work, pick one command by the question. Which branch was I on ("작업하던 브랜치 뭐였지?"): ${cli} branches --json, with words to filter or --state merged|deleted for finished ones. Why is this file like this ("이 파일 왜 이렇게 바꿨지?"): ${cli} trace FILE --json from its repository. A topic, error, decision or something said ("real-deploy-guard 어떻게 짰지?"): ${cli} recall "query" --json. What was I doing: ${cli} recent --json. Add --repo REPO_ID such as github.com/OWNER/NAME to stay in one repository and --days N to narrow recent or branches. Open the matching result with ${cli} show ID --json, and read ${cli} show SESSION_ID --transcript only when the conversation itself is needed. Add --fast to skip the remote refresh.`,
     `When the user asks for a handoff or decision note, run ${cli} checkpoint "note" from the repository; if it asks for a scan, run ${cli} scan --no-agents --json first.`,
     `Only where nothing collects automatically (Codex or Antigravity in a temporary cloud VM, or doctor lists no hooks and no schedule), run ${cli} capture --maintenance --json before the VM closes when session export is approved, otherwise ${cli} capture --no-agents --json. Capture covers every registered root and syncs; the CLI handles cleanup, so run no extra cleanup commands and report maintenance errors separately from sync failures.`,
     `If a command fails or Daytrace is not set up, run ${cli} agents help --json and ${cli} doctor --json. On a local computer set up with ${cli} setup --store ` +
@@ -80,7 +80,8 @@ export function installSkills(repo: string, account?: string, publishTo?: Vault)
       ' --personal DIR using folders the user approves; in a cloud VM use cloud-init with the same --store. If gh is missing or not logged in, tell the user the printed fix (install gh, then gh auth login as ' +
       (account ?? 'the store account') +
       '); do not sign in for them. In a cloud VM GitHub access comes from the environment: add the store to its repository list instead. On access failure report the outbox status. Never switch GitHub accounts or use another store.',
-    'Dotfiles, tool settings, system paths and temp files never block upload, and in a cloud VM capture also adds other checkouts the session worked in. On a local computer a session that touched an unregistered project checkout stays local: with user approval re-run setup with --personal DIR for its parent folder, or add --related-root DIR for each approved personal/full peer actually used, on capture --root . (also works with --no-agents). Never guess paths or bypass restrictions.',
+    `Uploads are encrypted on this computer. When a command reports a missing or wrong key, ask the user to run ${cli} key unlock in their own terminal (key init on the very first computer), or to set DAYTRACE_KEY in the cloud environment. Never ask for the recovery key in the conversation, and never print, store or pass it as an argument.`,
+    'Dotfiles, tool settings, system paths and temp files never block upload, and in a cloud VM capture also adds other checkouts the session worked in. On a local computer a session that touched an unregistered project checkout stays local: with user approval re-run setup with --personal DIR for its parent folder, or add --related-root DIR for each approved personal/full peer actually used, on capture --root . (also works with --no-agents). Never guess paths or bypass restrictions, and use --force-policy only when the user asks to lift one.',
     'For unapproved or confidential work, do not upload. Agent logs span multiple workspaces.',
     '',
   ].join('\n');

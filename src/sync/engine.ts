@@ -128,9 +128,10 @@ function plan(
   related?: RelatedScope,
 ) {
   if (!/^[\w-][\w.-]*$/.test(machine)) throw new Error('Invalid machine ID');
-  const policies = effectivePolicies(store, machine, roots);
-  const canLink = (id: string) =>
-    policies.get(id) === 'full' && store.getRepoPolicy(id)?.profile === 'personal';
+  const known = effectivePolicies(store, machine, roots);
+  // Cards from other computers may name repositories never scanned here; host rules cover them too.
+  const policyOf = (id: string) => known.get(id) ?? store.hostPolicy(id);
+  const canLink = (id: string) => known.get(id) === 'full' && store.getRepoPolicy(id)?.profile === 'personal';
   const events = store.getEvents({ machine_id: machine });
   const restrictions = new Map<string, SyncPolicy>(
     store.db
@@ -142,7 +143,7 @@ function plan(
   for (const e of events) {
     if (!e.refs.session_id) continue;
     const k = key(e.refs);
-    restrictions.set(k, stricter(restrictions.get(k), stricter(policies.get(e.repo_id), e.refs.sync_policy)));
+    restrictions.set(k, stricter(restrictions.get(k), stricter(policyOf(e.repo_id), e.refs.sync_policy)));
   }
   const checkpoints = new Map<string, DaytraceEvent[]>();
   const months = new Map<string, DaytraceEvent[]>();
@@ -157,7 +158,7 @@ function plan(
     if (skipAgents && e.kind === 'agent_session') continue;
     const policy = stricter(
       restrictions.get(key(e.refs)),
-      stricter(policies.get(e.repo_id), e.refs.sync_policy),
+      stricter(policyOf(e.repo_id), e.refs.sync_policy),
     );
     if (policy === 'local-only') continue;
     const month = new Date(e.ts).toISOString().slice(0, 7);
@@ -220,7 +221,7 @@ function plan(
         return [];
     }
     let policy: SyncPolicy = 'full';
-    for (const repo of repos) policy = stricter(policy, policies.get(repo));
+    for (const repo of repos) policy = stricter(policy, policyOf(repo));
     for (const s of w.sessions) policy = stricter(policy, restrictions.get(key(s)));
     if (policy === 'local-only') return [];
     return [

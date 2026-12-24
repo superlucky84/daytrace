@@ -23,16 +23,18 @@ import { appendLog, hookStatus, installClaudeHooks, requestCapture, rotateLog, r
 import { scheduleStatus } from './skills/schedule.js';
 import { CLOUD_HINT, CLOUD_KEY_HINT, runCloudInit, runSetup, type SetupResult } from './setup.js';
 import type { DaytraceConfig, WorkspaceRootConfig } from './core/types.js';
+import { branches } from './ai/branches.js';
+import { trace } from './ai/trace.js';
 import {
   CliError,
   destination,
   diagnosticsFor,
+  openStore,
   parseFlagValues,
   readLastCapture,
   runCapture,
   type CaptureOutcome,
 } from './capture.js';
-import { DaytraceStore } from './store/db.js';
 
 export interface CliIo {
   stdout: (chunk: string) => void;
@@ -46,7 +48,7 @@ const DEFAULT_IO: CliIo = {
   stderr: (chunk) => process.stderr.write(chunk),
 };
 
-const MEMORY = ['recent', 'recall', 'show', 'checkpoint', 'brief', 'report'];
+const MEMORY = ['recent', 'recall', 'branches', 'trace', 'show', 'checkpoint', 'brief', 'report'];
 const MAINTENANCE = ['stats', 'gc', 'archive', 'compact'];
 const ALL_COMMANDS = [
   'setup',
@@ -102,7 +104,8 @@ export function formatHelp(version: string): string {
     'Other commands:',
     '  agents help [--json]  Agent setup, recall, checkpoint and capture guide',
     '  scan [--root <dir>] [--profile personal|work] [--policy full|summary-only|local-only] [--gh-pr] [--no-agents]',
-    '                      Incrementally scan Git repos, deleted branches, docatlas docs, and 3-agent logs',
+    '                      Incrementally scan Git repos, deleted branches, docatlas docs, and 3-agent logs.',
+    '                      --policy only tightens and stays; --root DIR --policy P --force-policy lifts it again.',
     '',
     '  init [--ai-provider claude|codex|antigravity|none] [--store owner/repo] [--store-account login] [--root <dir>] [--profile personal|work] [--policy full|summary-only|local-only] [--create-private]',
     '  bootstrap [--store owner/repo] [--store-account login] [--offline]  Install skills and pull context',
@@ -115,7 +118,10 @@ export function formatHelp(version: string): string {
     '  capture [--root <dir>] [--related-root <dir>] [--no-agents] [--maintenance]',
     '                      Scan registered roots (or --root) and sync; optionally run due maintenance',
     '  recent [--days N] [--repo ID] [--pull]',
-    '  recall "<query>" [--ai-query]    Find repo, branch state, docs, and context from vague query',
+    '  recall "<query>" [--ai-query]    Search tasks and conversations; shows excerpts, files and commits',
+    '  branches ["<query>"] [--repo R] [--state active|merged|deleted] [--days N] [--all]',
+    '                      Recent branches of every repository, with uncommitted work',
+    '  trace <file> [--repo R] [--limit N]  Commits and conversations that explain a file',
     '  show <id>           Inspect workstream timeline',
     '  checkpoint "<note>" Record explicit decision or handoff note',
     '  brief               Summarize active workstreams & open items',
@@ -399,7 +405,7 @@ async function handleRemote(command: string, args: readonly string[], json: bool
           save();
           installed = installSkills(info.repo, config.store_account);
         }
-        const store = new DaytraceStore(paths.dbPath);
+        const store = openStore(paths.dbPath, config);
         let pulled;
         try {
           pulled = pullContext(store, remote, vault);
@@ -429,7 +435,7 @@ async function handleRemote(command: string, args: readonly string[], json: bool
       throw new Error(message + String(err));
     }
   }
-  const store = new DaytraceStore(paths.dbPath);
+  const store = openStore(paths.dbPath, existing);
   try {
     if (command === 'stats') return print(stats(store, paths));
     if (command === 'compact') {
@@ -449,7 +455,7 @@ async function handleRemote(command: string, args: readonly string[], json: bool
       const fast = args.includes('--fast');
       let warning: string | undefined;
       if (
-        ['recent', 'recall'].includes(command) &&
+        ['recent', 'recall', 'branches', 'trace'].includes(command) &&
         (args.includes('--pull') || (!fast && env === 'cloud' && expected))
       ) {
         try {
@@ -461,7 +467,13 @@ async function handleRemote(command: string, args: readonly string[], json: bool
       }
       const model = provider(existing.ai_provider, env, fast);
       const reasons = diagnosticsFor(store, model);
-      const result = query(store, resolveOrCreateMachineId(paths), env, command, args, model);
+      const machine = resolveOrCreateMachineId(paths);
+      const result =
+        command === 'branches'
+          ? await branches(store, machine, args)
+          : command === 'trace'
+            ? await trace(store, machine, args)
+            : query(store, machine, env, command, args, model);
       if (json) return print({ command, ...result.data, warning, ai_fallbacks: [...reasons] });
       if (reasons.size) io.stderr('AI fallback: ' + [...reasons].join(', ') + '\n');
       if (warning) io.stderr(warning + '\n');
@@ -480,6 +492,8 @@ async function handleRemote(command: string, args: readonly string[], json: bool
         env,
         machine_id: existing.machine_id ?? null,
         roots: existing.workspaces ?? [],
+        host_policies: existing.host_policies ?? {},
+        default_unknown_host_policy: existing.default_unknown_host_policy ?? null,
         no_agents: !!existing.no_agents,
         last_capture: readLastCapture(paths.homeDir),
         hooks: hookStatus(),

@@ -35,7 +35,7 @@ export const TURNS_SQL = `
   CREATE VIRTUAL TABLE IF NOT EXISTS transcript_terms USING fts5vocab(transcript_turns_fts, 'row');
 `;
 
-interface TurnRow {
+export interface TurnRow {
   turn_pk: number;
   role: string;
   ts: string | null;
@@ -116,6 +116,34 @@ export function dropTranscript(db: DatabaseSync, provider: string, sessionId: st
     removeTurns(db, pk * SPAN, pk * SPAN + SPAN - 1);
     db.prepare('DELETE FROM transcript_sessions WHERE session_pk=?').run(pk);
   });
+}
+
+export interface IndexedSession {
+  session_pk: number;
+  provider: AgentProvider;
+  session_id: string;
+  repo_id: string;
+  branch: string | null;
+  updated_at: string;
+}
+
+/** Conversations with any of these strings in a turn or a tool target, newest first. */
+export function sessionsContaining(db: DatabaseSync, needles: readonly string[]): IndexedSession[] {
+  const expr = needles.map((needle) => expression(db, needle)).filter(Boolean).join(' OR ');
+  if (!expr) return [];
+  return db
+    .prepare(
+      `SELECT * FROM transcript_sessions WHERE session_pk IN (
+         SELECT DISTINCT rowid / ${SPAN} FROM transcript_turns_fts WHERE transcript_turns_fts MATCH ?)
+       ORDER BY updated_at DESC`,
+    )
+    .all(expr) as unknown as IndexedSession[];
+}
+
+export function sessionTurns(db: DatabaseSync, pk: number): TurnRow[] {
+  return db
+    .prepare('SELECT * FROM transcript_turns WHERE turn_pk BETWEEN ? AND ? ORDER BY turn_pk')
+    .all(pk * SPAN, pk * SPAN + SPAN - 1) as unknown as TurnRow[];
 }
 
 const phrase = (text: string) => '"' + text.replace(/"/g, '""') + '"';
@@ -220,10 +248,10 @@ export function searchTurns(db: DatabaseSync, tokens: readonly string[]) {
   return { matches, snippets };
 }
 
-const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
+export const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 /** At most `max` characters around position `at`. */
-function cut(text: string, at: number, max: number) {
+export function cut(text: string, at: number, max: number) {
   if (text.length <= max) return text;
   const start = Math.min(Math.max(0, at - Math.floor(max / 3)), text.length - max);
   return (start ? '…' : '') + text.slice(start, start + max) + (start + max < text.length ? '…' : '');

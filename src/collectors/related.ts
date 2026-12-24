@@ -78,6 +78,8 @@ export function relatedCapture(
       const id = scanned.get(dir)?.repo_id ?? resolveRepoIdentity(dir).repoId;
       const policy = store.getRepoPolicy(id);
       if (policy && (policy.policy !== 'full' || policy.profile !== 'personal')) return;
+      // A repository never scanned before has no recorded policy, but a host rule may cover it.
+      if ((store.hostPolicy(id) ?? 'full') !== 'full') return;
       if ([...ids.values()].includes(id)) return;
       ids.set(dir, id);
     }
@@ -142,8 +144,10 @@ export function relatedCapture(
       )
     )
       return;
-    const prior = store.getRepoPolicy(resolveRepoIdentity(absolute).repoId);
+    const { repoId } = resolveRepoIdentity(absolute);
+    const prior = store.getRepoPolicy(repoId);
     if (prior && (prior.policy !== 'full' || prior.profile !== 'personal')) return;
+    if ((store.hostPolicy(repoId) ?? 'full') !== 'full') return;
     const result =
       known ?? scanGitRepo({ store, repoPath: absolute, machineId, env, policy: 'full', profile: 'personal' });
     if (!known) selected.push(result);

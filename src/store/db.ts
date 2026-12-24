@@ -1,5 +1,5 @@
-import type { SyncPolicy, WorkspaceRootConfig } from '../core/types.js';
-import { effectivePolicies } from '../core/policy.js';
+import type { CloneRecord, SyncPolicy, WorkspaceProfile, WorkspaceRootConfig } from '../core/types.js';
+import { effectivePolicies, hostPolicy, NO_HOST_RULES, stricter, type HostRules } from '../core/policy.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -92,6 +92,17 @@ const SCHEMA_SQL = `
     PRIMARY KEY (machine_id, repo_id)
   );
 
+  CREATE TABLE IF NOT EXISTS repo_clones (
+    machine_id TEXT NOT NULL,
+    repo_id TEXT NOT NULL,
+    local_path TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    policy TEXT NOT NULL,
+    pinned TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (machine_id, repo_id, local_path)
+  );
+
   CREATE TABLE IF NOT EXISTS repo_policies (
     repo_id TEXT PRIMARY KEY,
     profile TEXT NOT NULL,
@@ -148,7 +159,10 @@ export class DaytraceStore {
   readonly db: DatabaseSync;
   readonly dbPath: string;
 
-  constructor(dbPath: string = ':memory:') {
+  constructor(
+    dbPath: string = ':memory:',
+    private readonly hostRules: HostRules = NO_HOST_RULES,
+  ) {
     this.dbPath = dbPath;
     if (dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -165,6 +179,13 @@ export class DaytraceStore {
         SELECT json_extract(s.value,'$.provider'),json_extract(s.value,'$.session_id'),w.workstream_id
         FROM workstreams w,json_each(w.payload_json,'$.sessions') s ORDER BY w.last_activity_at DESC;
         INSERT OR IGNORE INTO meta VALUES('links_v1','1');`);
+    }
+    if (!this.db.prepare("SELECT 1 FROM meta WHERE key='clones_v1'").get()) {
+      // Older databases know one clone per repository. Its policy must outlive a scan of another clone.
+      this.db.exec(`INSERT OR IGNORE INTO repo_clones
+        SELECT m.machine_id,m.repo_id,m.local_path,p.profile,p.policy,NULL,m.updated_at
+        FROM machine_paths m JOIN repo_policies p ON p.repo_id=m.repo_id;
+        INSERT OR IGNORE INTO meta VALUES('clones_v1','1');`);
     }
     this.db.prepare(`INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1')`).run();
     this.migrateContextIndex();
@@ -413,7 +434,7 @@ export class DaytraceStore {
   }
 
   private policies?: Map<string, SyncPolicy>;
-  applyPolicies(machine: string, roots: WorkspaceRootConfig[]) {
+  applyPolicies(machine: string, roots: readonly WorkspaceRootConfig[]) {
     this.policies = effectivePolicies(this, machine, roots);
   }
 
@@ -474,7 +495,108 @@ export class DaytraceStore {
     return rows;
   }
 
+  /** Every known clone on a machine, most recently scanned first. */
+  listClones(machineId: string): MachinePathRecord[] {
+    return this.db
+      .prepare(
+        `SELECT machine_id, repo_id, local_path, updated_at FROM repo_clones WHERE machine_id = :machine
+         UNION
+         SELECT machine_id, repo_id, local_path, updated_at FROM machine_paths m
+         WHERE machine_id = :machine AND NOT EXISTS (
+           SELECT 1 FROM repo_clones c
+           WHERE c.machine_id = m.machine_id AND c.repo_id = m.repo_id AND c.local_path = m.local_path)
+         ORDER BY updated_at DESC, local_path`,
+      )
+      .all({ machine: machineId }) as unknown as MachinePathRecord[];
+  }
+
+  /** Clones still on disk. A folder reused by another repository counts for the newer one only. */
+  clonesOnDisk(machineId: string): MachinePathRecord[] {
+    const seen = new Set<string>();
+    return this.listClones(machineId).filter((clone) => {
+      if (seen.has(clone.local_path)) return false;
+      seen.add(clone.local_path);
+      return fs.existsSync(clone.local_path);
+    });
+  }
+
+  /**
+   * Record one clone and set the repository policy to the strictest of all its clones, so a
+   * full clone never relaxes a restricted one, whatever the scan order (RQ-24).
+   */
+  recordClone(clone: CloneRecord): void {
+    const { machine_id, repo_id, local_path, updated_at } = clone;
+    const old = this.db
+      .prepare('SELECT pinned FROM repo_clones WHERE machine_id=? AND repo_id=? AND local_path=?')
+      .get(machine_id, repo_id, local_path) as { pinned: SyncPolicy | null } | undefined;
+    const pinned = stricter(old?.pinned ?? undefined, clone.pinned);
+    this.db
+      .prepare('INSERT OR REPLACE INTO repo_clones VALUES (?,?,?,?,?,?,?)')
+      .run(machine_id, repo_id, local_path, clone.profile, clone.policy, pinned === 'full' ? null : pinned, updated_at);
+    this.setMachinePath({ machine_id, repo_id, local_path, updated_at });
+    const clones = this.db
+      .prepare('SELECT profile, policy, pinned FROM repo_clones WHERE repo_id = ?')
+      .all(repo_id) as unknown as { profile: WorkspaceProfile; policy: SyncPolicy; pinned: SyncPolicy | null }[];
+    const record: RepoPolicyRecord = {
+      repo_id,
+      profile: clones.some((c) => c.profile === 'work') ? 'work' : 'personal',
+      policy: clones.map((c) => stricter(c.policy, c.pinned ?? undefined)).reduce((a, b) => stricter(a, b)),
+      updated_at,
+    };
+    this.writeRepoPolicy(record);
+  }
+
+  /** Forget clones whose folder is gone, unless they restrict their repository. */
+  forgetMissingClones(machineId: string): void {
+    const drop = this.db.prepare(
+      `DELETE FROM repo_clones WHERE machine_id=? AND repo_id=? AND local_path=?
+       AND policy='full' AND profile='personal' AND pinned IS NULL`,
+    );
+    for (const { repo_id, local_path } of this.listClones(machineId))
+      if (!fs.existsSync(local_path)) drop.run(machineId, repo_id, local_path);
+  }
+
+  /**
+   * --force-policy: drop earlier flags and the restrictions of clones that are gone or no longer
+   * registered. Clones in a registered folder get that folder's current policy.
+   */
+  releasePolicies(
+    machineId: string,
+    repoIds: ReadonlySet<string>,
+    registered: (localPath: string) => SyncPolicy | undefined,
+  ): void {
+    for (const { repo_id, local_path } of this.listClones(machineId)) {
+      if (!repoIds.has(repo_id)) continue;
+      const policy = fs.existsSync(local_path) ? registered(local_path) : undefined;
+      if (policy)
+        this.db
+          .prepare('UPDATE repo_clones SET policy=?, pinned=NULL WHERE machine_id=? AND repo_id=? AND local_path=?')
+          .run(policy, machineId, repo_id, local_path);
+      else
+        this.db
+          .prepare('DELETE FROM repo_clones WHERE machine_id=? AND repo_id=? AND local_path=?')
+          .run(machineId, repo_id, local_path);
+    }
+  }
+
+  /** The policy a remote host rule sets, if any. */
+  hostPolicy(repoId: string): SyncPolicy | undefined {
+    return hostPolicy(this.hostRules, repoId);
+  }
+
+  /** Never relaxes what is recorded. `recordClone` recomputes the policy from every clone. */
   setRepoPolicy(record: RepoPolicyRecord): void {
+    const old = this.db.prepare('SELECT * FROM repo_policies WHERE repo_id = ?').get(record.repo_id) as
+      | RepoPolicyRecord
+      | undefined;
+    this.writeRepoPolicy({
+      ...record,
+      policy: stricter(old?.policy, record.policy),
+      profile: old?.profile === 'work' ? 'work' : record.profile,
+    });
+  }
+
+  private writeRepoPolicy(record: RepoPolicyRecord): void {
     this.db
       .prepare(
         `
@@ -493,8 +615,8 @@ export class DaytraceStore {
     const row = this.db.prepare('SELECT * FROM repo_policies WHERE repo_id = ?').get(repoId) as
       | RepoPolicyRecord
       | undefined;
-    const policy = this.policies?.get(repoId);
-    return row && policy ? { ...row, policy } : (row ?? null);
+    if (!row) return null;
+    return { ...row, policy: stricter(stricter(this.policies?.get(repoId), row.policy), this.hostPolicy(repoId)) };
   }
 
   listRepoPolicies(): RepoPolicyRecord[] {

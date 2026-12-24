@@ -1,16 +1,27 @@
 # daytrace
 
-Codex·Claude Code·Antigravity로 여러 저장소와 컴퓨터를 오가며 하던 일을 다시 찾게 해 주는 개인 작업 기억입니다. Git 활동, 삭제된 브랜치, 문서 위치, 체크포인트와 승인된 에이전트 대화를 **본인의 비공개 GitHub 저장소** 하나에 모읍니다.
+Codex·Claude Code·Antigravity로 여러 저장소와 컴퓨터를 오가며 하던 일을 다시 찾게 해 주는 개인 작업 기억입니다. Git 활동, 삭제된 브랜치, 문서 위치, 체크포인트와 승인된 에이전트 대화를 **본인의 비공개 GitHub 저장소** 하나에 모읍니다. 올리는 내용은 모두 이 컴퓨터에서 먼저 암호화하므로, GitHub에는 암호문만 남습니다.
 
-[로컬](#1-로컬-컴퓨터--한-번만) · [클라우드](#2-클라우드--환경-설정에-한-번) · [확인](#3-확인) · [찾기](#찾기) · [자동 수집 범위](#자동-수집-범위와-한계) · [이전 버전](#previous-versions-012013)
+[로컬](#1-로컬-컴퓨터--한-번만) · [클라우드](#2-클라우드--환경-설정에-한-번) · [확인](#3-확인) · [찾기](#찾기) · [자동 수집 범위](#자동-수집-범위와-한계) · [이전 버전](#previous-versions-01x)
 
-## 시작하기 (0.1.4 이상)
+## 시작하기 (0.2.0 이상)
 
 준비물: Node.js 22.13 이상, `superlucky84`로 로그인된 GitHub CLI(`gh auth login`), 기록을 모을 **비공개** 저장소 `superlucky84/daytrace-store`. 프로젝트는 `~/project` 아래에 있다고 보고 아래 명령을 그대로 붙여 넣으면 됩니다. 저장소가 아직 없으면 로컬 명령 끝에 `--create-private`를 붙여 한 번만 만드세요.
 
 ### 1. 로컬 컴퓨터 — 한 번만
 
-터미널의 **어느 폴더에서 실행해도 됩니다.** 기록할 프로젝트들이 들어 있는 상위 폴더를 지정하세요.
+먼저 암호화 키를 준비합니다. 키는 macOS 키체인(다른 OS는 본인만 읽을 수 있는 파일)에 저장됩니다.
+
+```sh
+# 첫 컴퓨터: 키를 만들고 복구 키(dtk1_…)를 한 번 보여 줍니다
+npx -y @kimjinwoo/daytrace@latest key init --store superlucky84/daytrace-store
+# 두 번째 컴퓨터부터: 저장해 둔 복구 키를 입력합니다
+npx -y @kimjinwoo/daytrace@latest key unlock --store superlucky84/daytrace-store
+```
+
+**복구 키는 비밀번호 관리자에 꼭 저장하세요.** 키와 모든 컴퓨터를 함께 잃으면 올린 기록은 누구도 되살릴 수 없습니다. 첫 컴퓨터가 남아 있으면 `key export`로 다시 볼 수 있습니다. 에이전트 대화창에는 붙여 넣지 마세요.
+
+다음은 폴더 등록입니다. 터미널의 **어느 폴더에서 실행해도 됩니다.** 기록할 프로젝트들이 들어 있는 상위 폴더를 지정하세요.
 
 ```sh
 npx -y @kimjinwoo/daytrace@latest setup --store superlucky84/daytrace-store --store-account superlucky84 --personal ~/project
@@ -30,16 +41,18 @@ Claude Code on the web 기준입니다. 세션 제목 표시줄의 클라우드 
 1. **Setup script**에 다음 한 줄을 넣습니다.
 
    ```sh
-   npx -y @kimjinwoo/daytrace@0.1.6 cloud-init --store superlucky84/daytrace-store --store-account superlucky84
+   npx -y @kimjinwoo/daytrace@0.2.0 cloud-init --store superlucky84/daytrace-store --store-account superlucky84
    ```
 
 2. **Repositories**에 `superlucky84/daytrace-store`를 추가하고, 새 세션을 그 저장소가 선택된 상태로 시작합니다. Default 환경에는 이 목록이 없으니 새 환경을 만드세요. 이 저장소에도 Claude GitHub App이 설치되어 있어야 합니다.
+
+3. 환경 변수에 `DAYTRACE_KEY`를 추가하고 값으로 복구 키를 넣습니다. 없으면 수집은 하지만 아무것도 올리지 않습니다. 이 환경을 함께 쓰는 사람은 키를 볼 수 있으니 혼자 쓰는 환경에만 넣으세요.
 
 - 시작 스크립트는 체크아웃들이 들어 있는 폴더에서 실행되고, **그 폴더 전체**를 수집 범위로 등록합니다. 어느 저장소에서 대화를 시작하든, 도중에 다른 저장소로 옮겨 가든 모두 수집합니다.
 - 대화 도중 관련 저장소를 그 폴더 밖(`~/other`, `/tmp/other` 등)에 클론해 함께 고쳐도, 대화가 건드린 저장소는 다음 수집 때 자동으로 범위에 추가됩니다. 대화와 그 저장소의 커밋이 모두 올라갑니다.
 - 수집은 Claude Code 훅이 응답이 끝날 때마다(최소 60초 간격) 백그라운드에서 하고, 세션이 끝날 때 한 번 더 합니다. 시작 스크립트 시점에 저장소에 접근하지 못해도 실패하지 않으며 세션 안에서 다시 시도합니다.
 - 클라우드 세션에서는 `gh auth login`이 필요 없습니다. 새 세션마다 환경이 GitHub 토큰을 넣어 주고, 그 토큰은 세션에 선택된 저장소에만 접근하므로 2번의 저장소 추가가 곧 로그인입니다.
-- 버전(`@0.1.6`)을 고정하면 캐시된 환경과 설치된 스킬의 버전이 일치합니다. 새 버전으로 올릴 때 이 숫자만 바꾸세요.
+- 버전(`@0.2.0`)을 고정하면 캐시된 환경과 설치된 스킬의 버전이 일치합니다. 새 버전으로 올릴 때 이 숫자만 바꾸세요.
 - 다른 클라우드 VM에서는 체크아웃 후 같은 명령을 실행하고, 필요하면 `--root 체크아웃들의_상위폴더`를 붙이세요.
 
 ### 3. 확인
@@ -48,20 +61,26 @@ Claude Code on the web 기준입니다. 세션 제목 표시줄의 클라우드 
 npx -y @kimjinwoo/daytrace@latest doctor
 ```
 
-`repo`·`login`이 맞는지, `hooks.events`에 `Stop`과 `SessionEnd`가 있는지, `last_capture.ok`가 `true`이고 `outbox`가 `0`인지 봅니다. 클라우드에서 원격 연결이 실패하면 응답의 `hint`를 따르세요. 백그라운드 수집 기록은 `~/.local/share/daytrace/logs/capture.log`(macOS 예약은 `launchd.log`)에 남습니다.
+`repo`·`login`이 맞는지, `hooks.events`에 `Stop`과 `SessionEnd`가 있는지, `key_configured`와 `last_capture.ok`가 `true`이고 `outbox`가 `0`인지 봅니다. 키가 저장소와 맞는지는 `key verify`로 확인합니다. 클라우드에서 원격 연결이 실패하면 응답의 `hint`를 따르세요. 백그라운드 수집 기록은 `~/.local/share/daytrace/logs/capture.log`(macOS 예약은 `launchd.log`)에 남습니다.
 
 ### 찾기
 
-에이전트에게 "저번에 결제 재시도 손대던 거 어디였지?", "지난주에 왜 이렇게 바꿨더라?"처럼 물을 때만 설치된 스킬이 아래 명령을 씁니다. "이 파일의 이 버그 고쳐줘" 같은 평소 작업에서는 기록을 읽지 않고 현재 코드만 봅니다. 기록은 과거의 힌트라서, 실제 파일·브랜치와 다르면 에이전트가 현재 코드를 우선하도록 안내되어 있습니다. 직접 실행해도 됩니다.
+에이전트에게 지난 일을 물을 때만 설치된 스킬이 아래 명령을 씁니다. "이 파일의 이 버그 고쳐줘" 같은 평소 작업에서는 기록을 읽지 않고 현재 코드만 봅니다. 기록은 과거의 힌트라서, 실제 파일·브랜치와 다르면 에이전트가 현재 코드를 우선하도록 안내되어 있습니다. 직접 실행해도 됩니다.
 
-```sh
-npx -y @kimjinwoo/daytrace@latest recent --pull
-npx -y @kimjinwoo/daytrace@latest recall "결제 재시도"
-npx -y @kimjinwoo/daytrace@latest show WORKSTREAM_ID
-npx -y @kimjinwoo/daytrace@latest checkpoint "결정과 남은 일"
-```
+| 궁금한 것 | 명령 |
+| --- | --- |
+| "작업하던 브랜치 뭐였지?" | `daytrace branches`, 거르려면 `daytrace branches 결제` |
+| "이 파일 왜 이렇게 바꿨지?" | `daytrace trace src/pay/retry.ts` |
+| "저번에 real-deploy-guard 어떻게 짰지?" | `daytrace recall "real-deploy-guard"` |
+| "지난주에 뭐 했지?" | `daytrace recent --days 7` |
+| 찾은 작업 자세히 보기 | `daytrace show WORKSTREAM_ID` |
+| 결정과 남은 일 남기기 | `daytrace checkpoint "결정과 남은 일"` |
 
-`recall`은 작업 제목·요약뿐 아니라 최근 커밋 제목, 바뀐 파일 경로, 대화의 첫 요청과 Claude Code가 붙인 세션 제목도 검색합니다.
+`daytrace`는 `npx -y @kimjinwoo/daytrace@latest`로 바꿔 실행하세요.
+
+- `branches`는 모든 저장소의 브랜치를 최근에 작업한 순서로 보여 줍니다. 커밋하지 않은 변경이 있는지, 머지됐는지, 머지 없이 지웠는지도 나옵니다. 지운 브랜치는 최근 30일치만 나오며 `--days N`이나 `--all`로 넓힙니다.
+- `trace`는 파일을 바꾼 커밋과, 그 파일을 고치게 한 요청과 답변을 최신순으로 보여 줍니다. 이름을 바꾼 파일은 이전 이름의 기록까지 잇습니다.
+- `recall`은 작업 제목·커밋·파일 경로뿐 아니라 **대화 본문**도 검색하고, 맞은 부분의 발췌문을 함께 보여 줍니다. AI 설정은 필요 없습니다. 새 컴퓨터에서 지난 대화 본문까지 찾으려면 먼저 `daytrace sync --with-transcripts`로 최근 30일치를 받으세요.
 
 ### 자동 수집 범위와 한계
 
@@ -78,6 +97,19 @@ npx -y @kimjinwoo/daytrace@latest checkpoint "결정과 남은 일"
 - 클라우드에서는 대화가 건드린 저장소를 위치와 관계없이 자동으로 추가하므로 이 경우가 생기지 않습니다(제한한 폴더 제외). 이전 버전에서 로컬에만 남긴 대화는 그대로입니다.
 - 커밋하지 않은 변경 내용 자체는 백업하지 않습니다. 임시 VM이 갑자기 사라지면 마지막 응답 이후 기록이 빠질 수 있습니다.
 - 정책을 바꿔도 이미 올린 기록은 지워지지 않습니다.
+
+### 올리지 않을 저장소 정하기
+
+- **폴더로:** `daytrace init --root ~/work --policy local-only`. 그 아래 저장소는 이 컴퓨터에만 기록합니다.
+- **Git 호스트로:** `~/.local/share/daytrace/config.json`에 규칙을 넣습니다. 어디에 클론하든 적용됩니다.
+
+  ```json
+  { "host_policies": { "git.example.com": "local-only" }, "default_unknown_host_policy": "summary-only" }
+  ```
+
+  키는 호스트나 `호스트/그룹`입니다. `default_unknown_host_policy`는 어느 키에도 맞지 않는 저장소에 적용하고, 원격이 없는 저장소는 `local`로 지정합니다. 기존 설정은 지우지 말고 두 항목만 추가하세요. 잘못 쓰면 무시하지 않고 명령이 멈춥니다.
+- **같은 저장소를 여러 곳에 클론했다면** 가장 엄격한 클론의 정책을 모두가 따릅니다.
+- `scan`·`capture`에 준 `--policy`는 더 엄격하게만 바꾸고 다음 자동 수집에도 남습니다. 풀려면 `daytrace scan --root 폴더 --policy full --force-policy`를 실행하세요. 등록한 폴더와 호스트 규칙은 이것으로도 풀리지 않습니다.
 
 ## Check the result
 
@@ -113,7 +145,7 @@ daytrace show SESSION_OR_WORKSTREAM_ID --transcript
 
 If the store is missing, check the active account and permissions. Only run `daytrace init --root ~/project --create-private` if you want to create `superlucky84/daytrace-store`. A workstream ID selects its most recent session.
 
-The work profile defaults to `summary-only`. Personal defaults to `full`, including distilled conversations. Set `--policy local-only` to exclude a repository. Agent discovery searches the user's agent log directories independently of the Git roots. A session that spans repositories uploads under its starting repository when every repository it touched is a registered personal/full one. Paths outside project checkouts (dotfiles, editor and tmux settings, a home folder kept in Git, hidden tool folders, system and package paths, temp files and temp clones) are ignored for this decision. Sessions that touch an unregistered project checkout or a restricted root stay local. Use `scan --no-agents` to skip collection. Review your policies before the first sync. Policy changes do not erase data already published.
+The work profile defaults to `summary-only`. Personal defaults to `full`, including distilled conversations. Set `--policy local-only` to exclude a repository. Agent discovery searches the user's agent log directories independently of the Git roots. A session that spans repositories uploads under its starting repository when every repository it touched is a registered personal/full one. Paths outside project checkouts (dotfiles, editor and tmux settings, a home folder kept in Git, hidden tool folders, system and package paths, temp files and temp clones) are ignored for this decision. Sessions that touch an unregistered project checkout or a restricted root stay local. Use `scan --no-agents` to skip collection. Every clone of a repository follows its strictest clone, and `host_policies` in config.json restricts by Git host. Review your policies before the first sync. Policy changes do not erase data already published.
 
 Sync pulls the catalog and three calendar months of events. If access fails, keep the local daytrace data directory and retry `daytrace sync` after restoring access. Pending writes are tracked in SQLite and pending archive copies are held in `outbox/`. Use `--json` for machine-readable output.
 
@@ -137,7 +169,7 @@ npx -y @kimjinwoo/daytrace bootstrap --store superlucky84/daytrace-store --store
 
 This setup-only command skips GitHub requests and collection. npm still needs network access or a cached package. After authentication, use `recent --pull` for context, then follow the capture instructions above. Do not combine `--offline` with `--capture`. Keep credentials in the environment's secret manager. `setup --offline` also works: it registers folders and indexes them locally, and the next capture uploads.
 
-Use `daytrace skill install --publish` to explicitly publish the portable settings and bundled templates. No workspace paths or machine IDs are published by that command. Remote skill contents must match the bundled templates. Modified remote instructions are ignored. A preexisting unmanaged local skill is preserved.
+Use `daytrace skill install --publish` to explicitly save encrypted copies of the portable settings and bundled skills. No workspace paths or machine IDs are published by that command. Skills are always installed from the package, never from the store. A preexisting unmanaged local skill is preserved.
 
 Settings are resolved from setup arguments, machine config, the skill installer’s `~/.config/daytrace/settings.json` (or XDG config directory), then `DAYTRACE_STORE`. Without a destination, legacy login discovery applies. To isolate another destination use a separate `DAYTRACE_HOME` and specify the store and account. A global skill is guidance for supported agents. It cannot guarantee an exit hook or access to native session files.
 
@@ -145,6 +177,8 @@ Settings are resolved from setup arguments, machine config, the skill installer�
 
 ```sh
 daytrace recent --days 7 --pull
+daytrace branches --state merged --days 14
+daytrace trace src/pay/retry.ts --limit 20
 daytrace recall "저번에 결제 재시도 손대던 거 어디였지?" --fast
 daytrace show WORKSTREAM_ID
 daytrace scan --no-agents
@@ -154,7 +188,9 @@ daytrace brief
 daytrace report --since 7d --format standup --json
 ```
 
-- `recent` accepts `--repo REPO_ID`. Both `recent` and `recall` refresh the catalog and three months of events on a configured cloud machine. Use `--pull` for an explicit refresh or `--fast` for local search. If refresh fails, output includes a warning and cached results.
+- `recent` accepts `--repo REPO_ID`; `branches` and `trace` also accept the end of an ID, such as `shop`. `recent`, `recall`, `branches` and `trace` refresh the catalog and three months of events on a configured cloud machine. Use `--pull` for an explicit refresh or `--fast` for local search. If refresh fails, output includes a warning and cached results.
+- `branches` reads local clones as they are now, so branches created, changed or deleted since the last capture are correct. In JSON, `dirty` is `null` for a branch that is not checked out on this computer.
+- `trace` resolves the path from the current folder, then falls back to files whose path ends the same way. In JSON, `changed` is `false` for conversations that only read or mentioned the file and `null` when the conversation is not on this computer.
 - `checkpoint` records a redacted note locally. It uses the closest scanned repository containing the current directory. Use `--repo REPO_ID` and optionally `--branch NAME` to select another target. Run capture before a temporary VM is discarded.
 - `capture` scans every registered root (or `--root DIR`; the working directory when nothing is registered), processes summaries and syncs the selected repositories. It can publish existing data for those repositories. A scoped upload keeps the outstanding event and catalog IDs for other repositories in the outbox. `capture --no-agents` also excludes agent events, archives and session-derived fields, while retaining independent checkpoint cards from this upload. Standalone `sync` applies the full store's policies. A failed upload leaves pending writes on the current disk.
 - `brief` lists active work. `report` accepts `standup`, `weekly` and `retro`. Reports use the last activity time of each workstream. Append `--json` for structured output.
@@ -208,20 +244,9 @@ Check the JSON `maintenance` array for per-job errors. Successful sync remains s
 
 For unattended runs on macOS, `setup` installs `daytrace schedule install --interval 10m --maintenance`, which targets all registered roots. To disable scheduled cleanup, repeat the scheduling command without `--maintenance`. External schedulers (cron, systemd timers) can run `daytrace capture --scheduled --maintenance` with registered workspaces.
 
-## Previous versions (0.1.2–0.1.3)
+## Previous versions (0.1.x)
 
-Use the [setup above](#시작하기-014-이상) from 0.1.4 on. Older releases have no `setup`, `cloud-init` or hooks, and their `bootstrap --schedule` keeps only the roots given in the last run. Check the published version with `npm view @kimjinwoo/daytrace version`.
-
-```sh
-# 0.1.3: register, capture and schedule selected roots (macOS)
-npx -y @kimjinwoo/daytrace@0.1.3 bootstrap --store superlucky84/daytrace-store --store-account superlucky84 \
-  --root . --capture --maintenance --schedule 10m --json
-# 0.1.2: setup and first capture are separate
-npx -y @kimjinwoo/daytrace@0.1.2 bootstrap --store superlucky84/daytrace-store --store-account superlucky84 --root . --json &&
-npx -y @kimjinwoo/daytrace@0.1.2 capture --root . --maintenance --json
-```
-
-`bootstrap` and `schedule install` still work in 0.1.4. Without `--root`, their scheduled capture now reads all registered roots when it runs.
+Versions 0.1.1 to 0.1.6 were withdrawn from npm on 2026-12-22. They stored records unencrypted. Version 0.2.0 refuses to read or write a store they created, so start with an empty private repository and follow the [setup above](#시작하기-020-이상). The local database is kept and upgraded in place.
 
 ## Publish from a version tag
 

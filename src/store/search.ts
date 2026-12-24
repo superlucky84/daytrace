@@ -97,7 +97,7 @@ const FILLER = new RegExp(
   'i',
 );
 
-function queryTokens(rawQuery: string) {
+export function queryTokens(rawQuery: string) {
   const { allTokens } = expandSearchTokens(rawQuery);
   const named = allTokens.filter((t) => !FILLER.test(t));
   const tokens = named.length ? named : allTokens;

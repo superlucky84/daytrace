@@ -129,7 +129,7 @@ it('finds a keyword said only in the middle of a scanned conversation, without A
     assert.ok(results[0]!.snippets.length >= 1 && results[0]!.snippets.length <= 3, words);
     assert.deepEqual(results[0]!.files.map((f: { path: string }) => f.path), ['scripts/release-gate.mjs']);
     assert.equal(results[0]!.commits.length, 5);
-    for (const shown of ['> ', 'Changed · scripts/release-gate.mjs', 'Commit · 66666666 commit 6', 'feature/guard [active]'])
+    for (const shown of ['> ', 'Files · scripts/release-gate.mjs', 'Commit · 66666666 commit 6', 'feature/guard [active]'])
       assert.ok(human.includes(shown), shown + '\n' + human);
   }
   const [hit] = store.search('real-deploy-guard');

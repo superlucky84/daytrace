@@ -5,27 +5,31 @@ import { repoAt } from '../core/locate.js';
 import { redactText } from '../core/redaction.js';
 import { SUMMARY_RANK, type EnvKind, type Workstream } from '../core/types.js';
 import type { DaytraceStore } from '../store/db.js';
+import { localTime } from './live-git.js';
 import { cluster, DAY, recall, shareable } from './pipeline.js';
 import { ask, card, TOP_K, type Model } from './provider.js';
 
-function argumentsFor(args: readonly string[]) {
+export function argumentsFor(
+  args: readonly string[],
+  valueFlags: readonly string[] = ['--days', '--repo', '--since', '--format', '--branch'],
+  switches: readonly string[] = ['--ai-query'],
+) {
   const params = new Map<string, string>();
   const text: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    if (['--json', '--fast', '--pull', '--ai-query'].includes(a)) continue;
+    if (['--json', '--fast', '--pull'].includes(a) || switches.includes(a)) continue;
     if (!a.startsWith('--')) {
       text.push(a);
       continue;
     }
     const flag = a.split('=')[0]!;
-    if (!['--days', '--repo', '--since', '--format', '--branch'].includes(flag))
-      throw new Error('Unknown option ' + flag);
+    if (!valueFlags.includes(flag)) throw new Error('Unknown option ' + flag);
     const value = a.includes('=') ? a.slice(flag.length + 1) : args[++i];
     if (!value || value.startsWith('--')) throw new Error('Missing value for ' + flag);
     params.set(flag, value);
   }
-  return { params, text: text.join(' ').trim() };
+  return { params, words: text, text: text.join(' ').trim() };
 }
 
 function currentBranch(repoPath: string) {
@@ -162,10 +166,11 @@ export function query(
     }));
     const evidence = (r: (typeof results)[number]) => [
       ...r.snippets.flatMap((s) => [
-        '  > ' + [s.ts?.slice(0, 16).replace('T', ' '), s.role, s.text].filter(Boolean).join(' · '),
+        '  > ' + [s.ts && localTime(Date.parse(s.ts)), s.role, s.text].filter(Boolean).join(' · '),
         ...(s.context ? ['    ' + s.context.role + ' · ' + s.context.text] : []),
       ]),
-      ...(r.files.length ? ['  Changed · ' + r.files.map((f) => f.path).join(', ')] : []),
+      // Cards also list files an agent only read, so this line does not claim they changed.
+      ...(r.files.length ? ['  Files · ' + r.files.map((f) => f.path).join(', ')] : []),
       ...r.commits.map((c) => '  Commit · ' + c.sha.slice(0, 8) + ' ' + c.subject),
     ];
     return {

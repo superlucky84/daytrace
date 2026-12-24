@@ -149,6 +149,15 @@ export interface RepoPolicyRecord {
   updated_at: number;
 }
 
+/** One local checkout of a repository. The strictest checkout decides for the repository (RQ-24). */
+export interface CloneRecord extends MachinePathRecord {
+  profile: WorkspaceProfile;
+  /** What the registered folder says; refreshed by every scan. */
+  policy: SyncPolicy;
+  /** A restriction given with --policy or --profile. It stays until --force-policy. */
+  pinned?: SyncPolicy;
+}
+
 export interface ScanCursorRecord {
   file_path: string;
   inode: string;
@@ -197,6 +206,10 @@ export interface DaytraceConfig {
   store_account?: string;
   fixed_store?: boolean;
   workspaces: WorkspaceRootConfig[];
+  /** Policy by Git remote host or host/group, such as { "git.example.com": "local-only" }. Only tightens. */
+  host_policies?: Record<string, SyncPolicy>;
+  /** Policy for repositories no host_policies key matches. */
+  default_unknown_host_policy?: SyncPolicy;
   ai_provider?: AgentProvider;
   /** Set by cloud-init so the environment kind survives setup scripts that lack runtime variables. */
   env?: EnvKind;

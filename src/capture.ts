@@ -4,6 +4,7 @@ import { provider, type Model } from './ai/provider.js';
 import { summarize } from './ai/pipeline.js';
 import { scanAgentLogs, type AgentLogsScanResult } from './collectors/agents/index.js';
 import { scanWorkspaces } from './collectors/git.js';
+import { resolveEffectivePolicy } from './collectors/workspace.js';
 import { relatedCapture } from './collectors/related.js';
 import {
   CAPTURE_FLAGS,
@@ -12,7 +13,14 @@ import {
   SCAN_VALUE_FLAGS,
   unknownOption,
 } from './core/args.js';
-import { detectEnvKind, resolveDaytraceHome, resolveDaytracePaths, resolveOrCreateMachineId } from './core/paths.js';
+import {
+  defaultPolicyForProfile,
+  detectEnvKind,
+  resolveDaytraceHome,
+  resolveDaytracePaths,
+  resolveOrCreateMachineId,
+} from './core/paths.js';
+import { hostRules, stricter } from './core/policy.js';
 import type { DaytraceConfig, SyncPolicy, WorkspaceProfile, WorkspaceRootConfig } from './core/types.js';
 import { dailyMaintenance } from './retention.js';
 import { readPortable } from './skills/install.js';
@@ -58,6 +66,17 @@ export function parseFlagValues(argv: readonly string[], flag: string): ParsedFl
 
 export function readConfig(configPath: string): Partial<DaytraceConfig> {
   return fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf8')) : {};
+}
+
+/** Open the local store with the host rules of this computer. Every command must open it this way. */
+export function openStore(dbPath: string, cfg: Partial<DaytraceConfig>) {
+  let rules;
+  try {
+    rules = hostRules(cfg);
+  } catch (error) {
+    throw new CliError('invalid_config', (error as Error).message);
+  }
+  return new DaytraceStore(dbPath, rules);
 }
 
 export function destination(existing: Partial<DaytraceConfig>, repo?: string, login?: string) {
@@ -121,6 +140,11 @@ function registerRoots(configPath: string, dirs: readonly string[]) {
   fs.renameSync(temp, configPath);
 }
 
+const RESTRICTED = {
+  host: ', by a host rule',
+  clone_or_flag: ', by another clone or an earlier --policy',
+};
+
 export interface CaptureOutcome {
   data: Record<string, unknown>;
   human: string[];
@@ -151,6 +175,9 @@ export async function runCapture(
   if (unknown) throw new CliError('invalid_argument', unknown);
   if (extra.length && (!capture || roots.length !== 1))
     throw new CliError('invalid_argument', '--related-root requires capture with one --root');
+  const force = argv.includes('--force-policy');
+  if (force && (!policyRaw || !roots.length))
+    throw new CliError('invalid_argument', '--force-policy requires --root and --policy');
   const enableGhPr = argv.includes('--gh-pr');
   const unattended = argv.includes('--scheduled') || argv.includes('--hook');
   if (argv.includes('--hook')) trigger = 'hook';
@@ -180,6 +207,16 @@ export async function runCapture(
   const env = detectEnvKind(process.env, cfg.env);
   if (unattended && !cfg.workspaces?.length) throw new Error('Scheduled capture requires registered roots');
   const model = provider(cfg.ai_provider, env, argv.includes('--fast'));
+  // Flags for one run may tighten a registered folder. Relaxing it takes --force-policy or init.
+  const flagged = new Set<string>();
+  const withFlags = (dir: string, old?: WorkspaceRootConfig): WorkspaceRootConfig => {
+    const next = { path: dir, profile: profileOverride ?? old?.profile ?? 'personal', policy: policyOverride ?? old?.policy };
+    if (!profileOverride && !policyOverride) return next;
+    flagged.add(path.resolve(dir));
+    return old && !force
+      ? { ...next, policy: stricter(resolveEffectivePolicy(old), resolveEffectivePolicy(next)) }
+      : next;
+  };
   let workspaces: WorkspaceRootConfig[] = [];
   if (roots.length > 0) {
     workspaces = roots.map((r) => {
@@ -187,11 +224,7 @@ export async function runCapture(
       const old = cfg.workspaces
         ?.filter((w) => dir === w.path || dir.startsWith(w.path + path.sep))
         .sort((a, b) => b.path.length - a.path.length)[0];
-      return {
-        path: dir,
-        profile: profileOverride ?? old?.profile ?? 'personal',
-        policy: policyOverride ?? old?.policy,
-      };
+      return withFlags(dir, old);
     });
     // Retain narrower policies when an explicit parent root is scanned.
     for (const nested of cfg.workspaces ?? []) {
@@ -202,23 +235,27 @@ export async function runCapture(
         workspaces.push(nested);
     }
   } else {
-    workspaces = (cfg.workspaces ?? []).map((w) => ({
-      ...w,
-      profile: profileOverride ?? w.profile,
-      policy: policyOverride ?? w.policy,
-    }));
+    workspaces = (cfg.workspaces ?? []).map((w) => withFlags(w.path, w));
   }
   if (workspaces.length === 0) {
-    workspaces = [{ path: process.cwd(), profile: profileOverride ?? 'personal', policy: policyOverride }];
+    workspaces = [withFlags(process.cwd())];
   }
 
   const started = Date.now();
-  const store = new DaytraceStore(paths.dbPath);
+  const store = openStore(paths.dbPath, cfg);
   try {
     const reasons = diagnosticsFor(store, model);
-    const repos = scanWorkspaces({ store, workspaces, machineId, env, enableGhPrLookup: enableGhPr });
     const policies = [...workspaces, ...(cfg.workspaces ?? [])];
-    store.applyPolicies(machineId, policies);
+    const repos = scanWorkspaces({
+      store,
+      workspaces,
+      machineId,
+      env,
+      enableGhPrLookup: enableGhPr,
+      roots: policies,
+      flag: { policy: policyOverride ?? defaultPolicyForProfile(profileOverride ?? 'personal'), folders: flagged },
+      release: force ? (cfg.workspaces ?? []) : undefined,
+    });
     const scope = capture ? new Set(repos.map((r) => r.repo_id)) : undefined;
     const related = capture ? relatedCapture(store, machineId, env, repos, policies) : undefined;
     if (extra.length) related?.explicit(extra);
@@ -315,7 +352,7 @@ export async function runCapture(
     human.push(`Scanned ${repos.length} git repo(s) [machine=${machineId}, env=${env}]:`);
     for (const r of repos)
       human.push(
-        `  - ${r.repo_id} (${r.policy}): ${r.active_branches.length} active, ${r.deleted_branches.length} deleted, ${r.docs_found} docs (+${r.events_inserted} events)`,
+        `  - ${r.repo_id} (${r.policy}${r.restricted_by ? RESTRICTED[r.restricted_by] : ''}): ${r.active_branches.length} active, ${r.deleted_branches.length} deleted, ${r.docs_found} docs (+${r.events_inserted} events)`,
       );
     if (agents) {
       for (const failure of agents.failures) warnings.push(`Scan warning for ${failure.file}: ${failure.reason}`);

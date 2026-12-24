@@ -1,6 +1,6 @@
 # daytrace — 구현 계획
 
-- 상태: v0.1.6 구현 완료 후 2026-12-22 운영 중단·npm unpublish. 2026-12-23 **Phase 10(v0.2.0: 단일 저장소 E2E 전체 암호화 + 체감 핵심 개선)** 계획 및 결정 체크리스트(`DC-15`~`DC-19`) 확정 완료 (`feat/e2e-encryption-recall` 브랜치). **Phase 10.1·10.2 구현·자동 검증 완료, Phase 10.3 착수 전**
+- 상태: v0.1.6 구현 완료 후 2026-12-22 운영 중단·npm unpublish. 2026-12-23 **Phase 10(v0.2.0: 단일 저장소 E2E 전체 암호화 + 체감 핵심 개선)** 계획 및 결정 체크리스트(`DC-15`~`DC-19`) 확정 완료 (`feat/e2e-encryption-recall` 브랜치). **Phase 10.1~10.3 구현·자동 검증 완료, Phase 10.4 착수 전**
 - 갱신일: 2026-12-24
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
@@ -279,12 +279,12 @@ Files:
 
 ## 현재 인계
 
-- **최신 상태 (2026-12-24)**: `feat/e2e-encryption-recall` 브랜치에서 Phase 10.1(E2E 암호화, `6f344b4`까지 커밋)과 Phase 10.2(대화 본문 검색)의 코드와 자동 테스트를 마쳤다. Phase 10.3~10.5는 착수 전이다.
-- **검증**: macOS에서 타입 검사·빌드·테스트 131/131 통과. 실제 macOS Keychain, 실제 GitHub 저장소, Linux, 실제 대화 기록에서는 실행하지 않았다(`M-15`~`M-17`).
+- **최신 상태 (2026-12-24)**: `feat/e2e-encryption-recall` 브랜치에서 Phase 10.1(E2E 암호화), 10.2(대화 본문 검색), 10.3(`branches`·`trace`·클론별 정책)의 코드와 자동 테스트를 마쳤다. Phase 10.4~10.5는 착수 전이다.
+- **검증**: 타입 검사, 빌드, 전체 테스트 149개 통과(`npm run check`와 같은 검사를 나눠서 동시에 실행). 실제 macOS Keychain, 실제 GitHub 저장소, Linux, Node 22, 실제 대화 기록에서는 실행하지 않았다(`M-15`~`M-20`).
 - **미결 사항**:
   - 릴리스 직전 `superlucky84/daytrace` PUBLIC 전환+OIDC `--provenance` 재등록 vs PRIVATE 유지·`--provenance` 제외 확인.
 - **테스트 주의**: CLI를 띄우는 테스트는 `test/support/env.ts`의 `guarded()`를 쓴다. 임시 `HOME`만으로는 로그인 Keychain과 `launchd`가 격리되지 않는다.
-- **다음 단계**: Phase 10.3(`branches`·`trace`·정책 fail-closed). `trace`는 `transcript_turns.target`과 `transcript_sessions.repo_id`를 쓸 수 있다. README의 암호화·`key`·본문 검색 안내는 Phase 10.4 체크리스트에 있다.
+- **다음 단계**: Phase 10.4(보안·성능·정책 회귀 테스트 강화). 다중 클론 정책과 `host_policies`의 기본 회귀 테스트는 `test/branches-trace.test.ts`에 있으니 클론 7개 규모와 키 부재 상태를 더한다.
 
 ## v0.1.1 npm 배포
 
@@ -433,25 +433,39 @@ Refs: RQ-04, RQ-10, RQ-19, RQ-22, DC-17, M-17
   - 테이블 이름은 `DC-17` 그대로이고 세부 구조는 측정 결과로 바꿨다(설계 10.3 "구조를 정한 이유"). 확정안의 2글자 `LIKE`는 본문에서 trigram 접두 조회로 대신한다.
   - 카드의 토큰당 가산점에도 희소도를 곱한다. 여러 낱말로 찾을 때 기존 `recall`의 순서가 달라질 수 있다. 모든 카드에 있는 낱말이 드문 키워드를 이기던 문제 때문이다.
   - `recall` 결과의 `files`는 8개, `commits`는 5개로 줄였다. 전체 목록은 `show`에 있다.
-- **남은 일**: 스킬·`agents help`·README 안내는 Phase 10.4, 실제 기록으로 하는 확인은 `M-17`.
+- **남은 일**: 스킬·`agents help`·README 안내는 Phase 10.3에서 함께 갱신했다. 실제 기록으로 하는 확인은 `M-17`.
 
 Files:
 - `src/store/turns.ts`, `test/transcript-fts.test.ts` (new)
 - `src/ai/commands.ts`, `src/ai/pipeline.ts`, `src/collectors/agents/index.ts`, `src/core/types.ts`, `src/retention.ts`, `src/store/db.ts`, `src/store/search.ts`, `src/sync/engine.ts` (modified)
 - `test/key.test.ts`, `docs/DESIGN.md`, `docs/IMPLEMENT.md` (modified)
 
-## Phase 10.3 — 브랜치 한눈에 보기(`branches`), 파일 역추적(`trace`) 및 정책 fail-closed 보강: pending
+## Phase 10.3 — 브랜치 한눈에 보기(`branches`), 파일 역추적(`trace`) 및 정책 fail-closed 보강: done
 
 Refs: RQ-03, RQ-11, RQ-13, RQ-19, RQ-23, RQ-24, DC-18, DC-19, M-18, M-19, M-20
 
 - **진입 조건**: Phase 10.2 완료 및 `DC-19`(배포 경로) 확정 완료.
 - **구현 체크리스트**:
-  - [ ] `daytrace branches [질의] [--repo R] [--all] [--days N] [--state active|merged|deleted|all] [--json]` 명령을 `src/ai/commands.ts`·`src/cli.ts`에 구현한다(활성 브랜치·커밋 전 dirty 상태·최근 30일 머지/삭제 브랜치 최신순 출력 및 키워드 필터링).
-  - [ ] `daytrace trace <파일경로> [--repo R] [--limit N] [--json]` 명령을 구현한다(지정 파일을 변경·참조한 Workstream, 커밋, `transcript_turns.target`/`files` 매칭 세션 및 대화 스니펫 시간순 역추적).
-  - [ ] `src/store/db.ts`와 `src/core/policy.ts`의 `repo_policies` 덮어쓰기 결함을 수정한다(동일 `repo_id` 다중 클론 시 단조 보수 `stricter` 유지 + `config.host_policies` 및 `default_unknown_host_policy` 지원).
-  - [ ] `src/skills/install.ts`, `src/skills/guide.ts`, `README.md`를 v0.2.0 계약에 맞게 갱신한다(`RQ-19` on-demand 원칙 유지, `branches`/`trace`/`recall`/`key` 안내 반영, `DC-19` 배포 경로 반영).
+  - [x] `daytrace branches [질의] [--repo R] [--all] [--days N] [--state active|merged|deleted|all] [--json]` 명령을 `src/ai/commands.ts`·`src/cli.ts`에 구현한다(활성 브랜치·커밋 전 dirty 상태·최근 30일 머지/삭제 브랜치 최신순 출력 및 키워드 필터링).
+  - [x] `daytrace trace <파일경로> [--repo R] [--limit N] [--json]` 명령을 구현한다(지정 파일을 변경·참조한 Workstream, 커밋, `transcript_turns.target`/`files` 매칭 세션 및 대화 스니펫 시간순 역추적).
+  - [x] `src/store/db.ts`와 `src/core/policy.ts`의 `repo_policies` 덮어쓰기 결함을 수정한다(동일 `repo_id` 다중 클론 시 단조 보수 `stricter` 유지 + `config.host_policies` 및 `default_unknown_host_policy` 지원).
+  - [x] `src/skills/install.ts`, `src/skills/guide.ts`, `README.md`를 v0.2.0 계약에 맞게 갱신한다(`RQ-19` on-demand 원칙 유지, `branches`/`trace`/`recall`/`key` 안내 반영, `DC-19` 배포 경로 반영).
 - **기준 검증**: `npm run check` 전체 통과 + 새 테스트 `test/branches-trace.test.ts` (활성/dirty/머지삭제/미머지삭제 브랜치 조회·필터링, 특정 파일 수정 커밋+대화 스니펫 역추적, 동일 `repo_id` 2개 클론 중 하나가 `local-only`일 때 재스캔해도 `full`로 덮어써지지 않음, `host_policies` 매칭 검증, 스킬·도움말 문구 검증).
 - **종료 기준**: 메모장 대신 `branches`로 최근 작업 브랜치를 1초 이내 조회하고 `trace`로 파일 변경 배경을 역추적할 수 있으며, 다중 클론 정책 덮어쓰기 결함이 재현되지 않는다.
+- **검증 결과 (2026-12-24, macOS, Node v24.22.1)**: 타입 검사, 빌드, 전체 테스트 149개 통과(`npm run check`와 같은 검사를 나눠서 동시에 실행). 기준 검증 항목은 `test/branches-trace.test.ts`(18개)가 확인한다. 빌드 결과물에 결함 23종(마지막 클론 우선, 호스트 규칙 누락, 다른 클론의 브랜치를 삭제로 판정, 이름 변경 무시 등)을 하나씩 넣어 모두 테스트가 실패하는 것도 확인했다.
+- **응답 시간**: 합성 저장소 40개(브랜치 1,240개)와 대화 1,000세션·10만 턴에서 CLI 전체 시간은 `branches` 중앙값 약 0.52초(최대 0.66초), `trace` 약 0.22초(최대 0.25초)였다. 보안 프로그램이 프로세스 실행을 검사하는 컴퓨터에서 쟀고, 시간의 대부분은 클론마다 `git status`를 실행하는 비용이다.
+- **구현 중 확인한 결함과 결정**:
+  - 저장소당 경로를 하나만 기억하던 것이 정책 완화뿐 아니라 브랜치 오판정과 대화 미업로드의 원인이었다(설계 10.5). `repo_clones`로 함께 고쳤다. **등록된 `personal`/`full` 폴더의 두 번째 이후 클론에서 한 새 대화가 이제 업로드된다.** README에 적힌 계약과 같다. 이미 로컬 전용으로 표시된 대화는 바꾸지 않는다.
+  - `--policy`·`--profile`로 한 번 준 제한은 다음 자동 수집에도 남는다. 이전에는 10분 뒤 자동 수집이 `full`로 되돌렸다. `--force-policy`로만 푼다.
+  - `trace`는 `git log --follow`를 쓰지 않는다. 내용이 비슷한 다른 파일의 복사까지 따라가 엉뚱한 이력이 섞인다.
+  - `recall` 화면의 `Changed ·` 표시는 `Files ·`로 바꿨다. 에이전트가 읽기만 한 파일도 들어 있기 때문이다. 화면의 발췌문 시각은 UTC 대신 현지 시각으로 쓴다.
+- **남은 일**: 실제 저장소와 기록으로 하는 확인은 `M-18`~`M-20`. 브랜치가 30개인 저장소 하나의 스캔이 변경이 없어도 약 4초 걸린다. 대부분 이전부터 있던 비용이다(같은 조건에서 10.2 커밋은 3.4~3.5초, 지금은 3.7~3.8초, 클론 2개는 둘 다 약 7.6초). Phase 10.4 성능 항목에서 검토한다.
+- **배포 전 주의**: README의 설치 명령은 0.2.0 기준이다. 2026-12-24 현재 npm에 이 패키지가 없으므로 0.2.0을 게시하기 전에는 동작하지 않는다.
+
+Files:
+- `src/ai/branches.ts`, `src/ai/live-git.ts`, `src/ai/trace.ts`, `test/branches-trace.test.ts` (new)
+- `src/ai/commands.ts`, `src/capture.ts`, `src/cli.ts`, `src/collectors/agents/index.ts`, `src/collectors/git.ts`, `src/collectors/related.ts`, `src/core/args.ts`, `src/core/locate.ts`, `src/core/policy.ts`, `src/core/types.ts`, `src/index.ts`, `src/setup.ts`, `src/skills/guide.ts`, `src/skills/install.ts`, `src/store/db.ts`, `src/store/search.ts`, `src/store/turns.ts`, `src/sync/engine.ts` (modified)
+- `test/transcript-fts.test.ts`, `README.md`, `docs/DESIGN.md`, `docs/IMPLEMENT.md`, `docs/MANUAL_TEST_CHECKLIST.md` (modified)
 
 ## Phase 10.4 — Test Hardening (암호화 보안 · 본문 FTS 성능 · 정책/장애 복원력): pending
 

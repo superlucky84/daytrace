@@ -27,7 +27,7 @@ export function unknownOption(
 }
 
 export const SCAN_VALUE_FLAGS = ['--root', '--profile', '--policy'];
-export const SCAN_FLAGS = ['--gh-pr', '--no-agents', '--fast', '--json'];
+export const SCAN_FLAGS = ['--gh-pr', '--no-agents', '--fast', '--force-policy', '--json'];
 export const CAPTURE_VALUE_FLAGS = [...SCAN_VALUE_FLAGS, '--related-root'];
 export const CAPTURE_FLAGS = [...SCAN_FLAGS, '--maintenance', '--scheduled', '--hook'];
 export const CONFIG_VALUE_FLAGS = ['--store', '--store-account', '--root', '--profile', '--policy', '--ai-provider'];

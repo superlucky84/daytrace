@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CliError, destination, parseFlagValues, readConfig, runCapture, type CaptureOutcome } from './capture.js';
+import { CliError, destination, openStore, parseFlagValues, readConfig, runCapture, type CaptureOutcome } from './capture.js';
 import { resolveEffectivePolicy } from './collectors/workspace.js';
 import { unknownOption } from './core/args.js';
 import { stricter } from './core/policy.js';
@@ -10,7 +10,6 @@ import type { DaytraceConfig, WorkspaceProfile, WorkspaceRootConfig } from './co
 import { installClaudeHooks } from './skills/hooks.js';
 import { installSkills, publishedSettings } from './skills/install.js';
 import { intervalSeconds, schedule } from './skills/schedule.js';
-import { DaytraceStore } from './store/db.js';
 import { StoreError } from './core/crypto.js';
 import { KEY_HELP } from './core/keychain.js';
 import { keyStatus } from './key.js';
@@ -96,11 +95,11 @@ function bindStore(existing: Partial<DaytraceConfig>, args: readonly string[]) {
 }
 
 /** Connect and pull shared context. Remote settings never pick a different store. */
-function connectAndPull(remote: Remote, expected: string, homeDb: string, create = false) {
+function connectAndPull(remote: Remote, expected: string, homeDb: string, config: Partial<DaytraceConfig>, create = false) {
   const info = remote.connect(expected, create);
   const vault = openVault(remote);
   publishedSettings(vault);
-  const store = new DaytraceStore(homeDb);
+  const store = openStore(homeDb, config);
   try {
     return { info, pulled: pullContext(store, remote, vault), store_schema: vault.empty ? null : 2 };
   } finally {
@@ -193,7 +192,7 @@ export async function runSetup(args: readonly string[]): Promise<SetupResult> {
   let connected: ReturnType<typeof connectAndPull> | undefined;
   if (!offline) {
     try {
-      connected = connectAndPull(remote, expected, paths.dbPath, args.includes('--create-private'));
+      connected = connectAndPull(remote, expected, paths.dbPath, config, args.includes('--create-private'));
       if (connected.info.repo !== config.store_repo) {
         config.store_repo = connected.info.repo;
         saveConfig(paths.configPath, config);
@@ -353,7 +352,7 @@ export async function runCloudInit(args: readonly string[]): Promise<SetupResult
   let connected: ReturnType<typeof connectAndPull> | undefined;
   let hint: string | undefined;
   try {
-    connected = connectAndPull(remote, expected, paths.dbPath);
+    connected = connectAndPull(remote, expected, paths.dbPath, config);
   } catch (err) {
     hint = err instanceof StoreError ? CLOUD_KEY_HINT : CLOUD_HINT;
     warnings.push('Context not pulled yet (' + String(err instanceof Error ? err.message : err) + '). ' + hint);

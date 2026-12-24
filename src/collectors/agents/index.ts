@@ -97,7 +97,7 @@ function matchPathToMachineRepo(
 ): { repoId: string; repoLocalPath: string } | null {
   if (!candidatePath) return null;
   const resolved = path.resolve(candidatePath);
-  // Longest-prefix match so nested repos win
+  // Longest-prefix match so nested repos win; on a reused folder the latest scan comes first.
   let best: MachinePathRecord | null = null;
   for (const mp of machinePaths) {
     const base = path.resolve(mp.local_path);
@@ -278,7 +278,7 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     })),
   ];
 
-  let machinePaths = store.listMachinePaths(machineId);
+  let machinePaths = store.listClones(machineId);
   const checkouts = new Map<string, string | null>();
   const home = os.homedir();
   // In the cloud every checkout a session used is adopted, temp clones included.
@@ -345,7 +345,7 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
         const dir = enclosingCheckout(path.resolve(source), checkouts);
         if (dir && options.adoptCheckout(dir)) adopted = true;
       }
-      if (adopted) machinePaths = store.listMachinePaths(machineId);
+      if (adopted) machinePaths = store.listClones(machineId);
     }
     const relevant = new Set(
       [...sources].filter((source) => !neutralPath(source, machinePaths, options.roots, checkouts, home, temps)),
@@ -449,11 +449,11 @@ export async function scanAgentLogs(options: ScanAgentLogsOptions): Promise<Agen
     const wsId = workstreamIdForSession(repoId, delta.session_id, matchingWs?.workstream_id);
     const ownWorkstream = wsId === workstreamIdForSession(repoId, delta.session_id);
     const startedMs = Date.parse(delta.started_at ?? '') || updatedMs;
-    const repoPath = store.resolveMachinePath(machineId, repoId);
     const files = mergedTranscript.touched_files.flatMap((file) => {
       const absolute = path.isAbsolute(file) ? file : delta.cwd ? path.resolve(delta.cwd, file) : '';
-      if (!repoPath || !absolute.startsWith(repoPath + path.sep)) return [];
-      return [{ path: redactText(path.relative(repoPath, absolute)), at: updatedMs }];
+      const clone = absolute ? matchPathToMachineRepo(absolute, machinePaths) : null;
+      const relative = clone?.repoId === repoId ? path.relative(clone.repoLocalPath, absolute) : '';
+      return relative ? [{ path: redactText(relative), at: updatedMs }] : [];
     });
     // Searchable requests: context lookups and slash commands would only add noise.
     const task = delta.first_user_prompt && !isContextRequest(delta.first_user_prompt) ? delta.first_user_prompt : undefined;

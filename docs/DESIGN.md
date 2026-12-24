@@ -487,22 +487,51 @@ capture에서 구조화된 작업 경로와 파일 경로가 원래 대상에 �
 
 | 명령 | 용도 및 옵션 |
 | --- | --- |
-| `daytrace branches [질의]` | `[--repo R] [--all] [--days N(기본 30)] [--state active\|merged\|deleted\|all] [--json]` — 최근 작업한 브랜치 목록을 최신 활동순으로 출력. 기본은 활성 브랜치 전체 + 최근 30일 머지/삭제 브랜치. 각 행에 `repo_id`(로컬 경로 포함), `branch`, `state`, `dirty`, `last_activity_at`, 최근 커밋 제목 또는 작업 요약(`summary`)을 표시한다. `[질의]`를 주면 브랜치명·레포명·요약·커밋·매칭 본문으로 필터링한다. |
-| `daytrace trace <파일경로>` | `[--repo R] [--limit N(기본 10)] [--json]` — 지정 파일(현재 디렉터리 기준 상대경로 또는 부분 경로)을 변경·참조한 Workstream, 커밋(`git_commit`), 세션(`transcript_turns.target` 및 `Workstream.files` 매칭)을 최신순 타임라인으로 출력한다. 각 항목에 날짜, 브랜치, 커밋 제목, 해당 파일을 언급/수정한 대화 스니펫(앞뒤 1턴 포함)을 제공한다. |
+| `daytrace branches [질의]` | `[--repo R] [--all] [--days N(기본 30)] [--state active\|merged\|deleted\|all] [--json]` — 최근 작업한 브랜치 목록을 최신 활동순으로 출력. |
+| `daytrace trace <파일경로>` | `[--repo R] [--limit N(기본 10)] [--json]` — 파일을 변경·참조한 커밋, 대화, 작업을 최신순으로 출력. |
 | `daytrace key init\|unlock\|verify\|export` | E2E 암호화 마스터 키 생성·잠금 해제·검증·복구 키 출력. |
+
+두 명령 모두 로컬 기록만 읽는다. `--pull`과 `--fast`는 `recent`와 같다. `--repo`는 전체 `repo_id` 또는 끝부분(`shop`, `demo/shop`)을 받는다.
+
+**`branches`**
+- 기록된 카드에 이 컴퓨터 클론들의 현재 Git 상태를 겹쳐 보여 준다. 마지막 수집 뒤에 만들거나 지운 브랜치도 바로 맞게 나온다. Git은 읽기만 하고(`GIT_OPTIONAL_LOCKS=0`) 클론마다 0.9초를 넘기면 그 항목을 `null`로 둔다. 응답 시간의 대부분이 Git 실행이므로, 브랜치 목록은 ref 파일을 직접 읽고 마지막 스캔에서 본 커밋과 모두 같으면 Git을 부르지 않는다. 형식을 모르는 ref 저장소(reftable 등)나 새 커밋이 있으면 `git for-each-ref`를 쓴다.
+- 각 행: `repo_id`, `local_path`, `branch`, `state`(`active`/`merged_deleted`/`deleted_unmerged`), `current`(체크아웃됨), `dirty`(커밋 전 변경, 체크아웃되지 않았거나 이 컴퓨터에 없으면 `null`), `last_activity_at`, `commit`, `summary`, `workstream_id`.
+- `last_activity_at`은 브랜치 고유 커밋, 커밋 전 파일의 수정 시각, 대화 중 가장 늦은 때다. 고유 커밋이 없는 새 브랜치는 마지막 체크아웃 시각을 쓴다. 기반 커밋을 그 브랜치의 커밋으로 보여 주지 않는다.
+- 기본 출력: 활성 브랜치 전체와 최근 30일의 머지·삭제 브랜치. 기본 브랜치(`main` 등)는 최근 30일에 활동했거나 커밋 전 변경이 있을 때만 넣는다. `--days`를 직접 주면 모든 상태에 적용하고 `--all`은 기간 제한을 없앤다. `--state merged`는 `merged_deleted`, `deleted`는 `deleted_unmerged`다.
+- 질의의 모든 낱말이 브랜치명·레포명·제목·요약·커밋·첫 요청·대화 본문 중 어딘가에 있어야 한다. 대화 본문으로만 맞은 행에는 근거 발췌문 1건을 붙인다(최신 20행까지).
+
+**`trace`**
+- 경로는 현재 디렉터리 기준으로 풀고, 기록이 없으면 끝부분이 같은 파일을 찾는다(최대 5개 파일). 현재 저장소에 그런 파일이 있으면 다른 저장소의 같은 이름은 넣지 않는다.
+- 항목은 세 가지다. `commit`은 클론의 `git log`에서 읽고, 파일이 추가된 커밋의 이름 변경을 따라가 이전 이름의 기록도 잇는다. `git log --follow`는 내용이 비슷한 다른 파일의 복사까지 따라가므로 쓰지 않는다. `session`은 그 파일을 대상으로 도구를 쓰거나 본문에서 언급한 대화다. `workstream`은 위 둘로 드러나지 않은 작업이다(다른 컴퓨터의 기록 등).
+- 대화는 턴이 아니라 **요청 단위**로 보여 준다. 파일을 고친 턴의 바로 앞뒤는 대개 다른 도구 호출이라 이유가 드러나지 않는다. 그 작업을 시킨 사용자 요청과, 파일을 언급한 답변(없으면 그 요청의 마지막 답변)을 짝지어 대화마다 최대 3건을 낸다.
+- `changed`는 파일을 고친 도구 호출이 있으면 `true`, 읽거나 언급만 했으면 `false`, 대화 사본이 없어 알 수 없으면 `null`이다. 한도를 넘으면 `false`부터 뺀다.
+- `Workstream.files`에는 에이전트가 읽기만 한 파일도 들어 있다. 화면에는 "변경"이라고 쓰지 않는다.
 
 - **스킬 안내 연동 (`src/skills/install.ts`, `src/skills/guide.ts`)**:
   - RQ-19("수집은 자동, 조회는 필요할 때만") 원칙은 그대로 유지한다.
   - 사용자가 *"저번에 작업하던 브랜치 뭐였지?"* → `daytrace branches`, *"이 파일 왜 이렇게 바꿨지?"* → `daytrace trace <파일>`, *"저번에 real-deploy-guard 어떻게 짰지?"* → `daytrace recall "real-deploy-guard"` 순으로 도구 선택 가이드를 추가한다.
 
 ### 10.5 `repo_policies` fail-closed 및 다중 클론 안전성 (`RQ-24`, `DC-18`)
-- **단조 보수 정책(`src/store/db.ts`, `src/core/policy.ts`)**:
-  - `setRepoPolicy(repoId, profile, policy)` 호출 시 기존 레코드가 있고 명시적 해제(`--force-policy` 또는 루트 설정 재계산)가 아니면 `stricter(existing, incoming)`를 유지한다.
-  - `effectivePolicies()`는 `config.workspaces`의 모든 매칭 로컬 경로 + `config.host_policies`를 모두 평가해 가장 보수적인 정책(`local-only > summary-only > full`)을 적용한다.
-- **remote host 기반 정책(`config.host_policies`)**:
-  - `config.json`에 선택 필드 `host_policies?: Record<string, SyncPolicy>`(예: `{ "jlab.example.com": "local-only" }`)와 `default_unknown_host_policy?: SyncPolicy`를 지원한다.
-  - 동일 저장소를 여러 경로에 클론해 한 클론이 제한 루트 밖에 있더라도, `repo_id`의 호스트 프리픽스(예: `jlab.example.com/...`)가 `host_policies`에 매칭되면 항상 일관된 정책이 적용된다.
-  - (참고) E2E 전체 암호화가 활성화된 v2 store에서는 사용자가 원하면 `jlab` 호스트도 암호화 `full`로 올릴 수 있고, 특정 호스트를 원격에서 완전히 빼고 싶을 때 `host_policies`로 `local-only`를 강제할 수 있다.
+
+v0.1.6까지는 저장소마다 경로와 정책을 하나만 기억했다. 같은 저장소를 여러 곳에 클론하면 마지막에 스캔한 클론이 앞의 기록을 덮어써 세 가지가 틀어졌다(2026-12-24 재현).
+1. `local-only` 클론이 있어도 저장소 정책이 `full`이 된다.
+2. 다른 클론에 살아 있는 브랜치가 `deleted_unmerged`로 기록된다.
+3. 마지막 클론이 아닌 곳에서 한 대화가 "여러 저장소를 오간 대화"로 오인되어 로컬에만 남는다.
+
+- **클론 기록**: `repo_clones(machine_id, repo_id, local_path, profile, policy, pinned, updated_at)`에 클론마다 한 행을 둔다. `policy`는 등록 폴더가 정한 값이고 스캔마다 갱신한다. `pinned`는 명령줄 `--policy`·`--profile`로 준 제한이다. 기존 DB는 `machine_paths`와 `repo_policies`에서 한 번 채운다. 폴더가 사라진 클론은 제한이 없을 때만 지운다.
+- **저장소 정책 = 모든 클론 중 가장 엄격한 값**(`local-only > summary-only > full`). 스캔 전에 클론을 모두 기록하므로 순서와 무관하다. `setRepoPolicy()`를 직접 불러도 기존 값보다 완화되지 않는다. `effectivePolicies()`는 여기에 모든 클론의 등록 폴더 정책과 호스트 규칙을 더해 가장 엄격한 값을 쓴다.
+- **완화하는 방법은 둘뿐이다.**
+  - 등록 폴더의 정책을 바꾸고 다시 스캔한다(`init --root DIR --policy full`).
+  - `scan|capture --root DIR --policy P --force-policy`: 그 폴더 저장소들의 `pinned`와, 폴더가 없어졌거나 등록에서 빠진 클론의 제한을 지운다. 현재 등록 폴더의 정책과 호스트 규칙은 그대로 이긴다.
+  - `--force-policy` 없는 `--policy`·`--profile`은 등록된 정책을 조일 수만 있고, 다음 자동 수집에서도 유지된다.
+- **remote host 규칙(`config.json`)**: `host_policies?: Record<string, SyncPolicy>`(예: `{ "jlab.example.com": "local-only" }`)와 `default_unknown_host_policy?: SyncPolicy`.
+  - 키는 호스트 또는 `호스트/그룹`이며 `/` 경계로 비교하고 대소문자를 구분하지 않는다. 여러 키가 맞으면 가장 엄격한 값을 쓴다. 원격이 없는 저장소는 `local`로 지정한다. `default_unknown_host_policy`는 어느 키에도 맞지 않는 저장소에 적용한다.
+  - 규칙은 조일 수만 있다. `full`이라고 써도 폴더의 제한은 풀리지 않는다. 저장하지 않고 매번 계산하므로 규칙을 지우면 바로 풀린다. 단, 이미 수집된 이벤트의 정책 표시는 남는다.
+  - 값이 잘못됐거나 키가 URL·포트·와일드카드면 무시하지 않고 `invalid_config`로 멈춘다. 조용히 넘기면 막으려던 저장소가 올라간다.
+  - 아직 스캔하지 않은 저장소를 연결(`--related-root`, 세션 연결)하거나 클라우드에서 자동 추가할 때, 다른 컴퓨터에서 받은 카드를 다시 올릴 때도 적용한다.
+  - (참고) E2E 전체 암호화가 활성화된 v2 store에서는 사용자가 원하면 `jlab` 호스트도 암호화 `full`로 둘 수 있고, 원격에서 완전히 빼려면 `local-only`로 강제한다.
+- **브랜치 상태**: 한 클론에 없는 브랜치라도 다른 클론에 있으면 삭제로 판정하지 않는다. 모든 클론에서 사라졌을 때, 마지막으로 그 브랜치가 있던 클론에서 머지 여부를 판정한다.
+- **대화의 저장소 판정**: 모든 클론 경로를 쓴다. 등록된 `personal`/`full` 폴더 안의 어느 클론에서 한 대화든 저장소 정책이 `full`이면 업로드 대상이다(Phase 9 계약). 이미 `blocked:`로 표시된 대화는 그대로 로컬에 남긴다.
 
 ### 10.6 알려진 제약 및 운영 주의사항
 - **복구 키 분실**: E2E 암호화 특성상 복구 키(`dtk1_...`)를 분실하고 모든 로컬 기기(Keychain 포함)를 잃으면 원격 `daytrace-store`의 데이터는 영구적으로 복호화할 수 없다.

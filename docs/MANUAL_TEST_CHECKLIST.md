@@ -204,4 +204,4 @@
 ### M-20. 다중 클론 및 remote host 기반 정책 fail-closed 확인 (`RQ-24`, `DC-18`)
 - **사전 조건**: 동일한 원격 저장소를 로컬 두 경로(`~/project/clone-a`, `~/project/clone-b`)에 클론하고, 하나를 `local-only`로 지정하거나 `host_policies`에 해당 호스트를 `local-only`로 설정한 상태.
 - **절차**: 두 클론을 순서대로 반복 스캔(`daytrace scan`)한 뒤 `daytrace sync`를 실행하고 정책과 원격 업로드 대상을 확인한다.
-- **합격 기준**: 스캔 순서와 무관하게 해당 `repo_id`는 항상 `local-only`로 유지되며(더 완화된 `full`로 덮어써지지 않음), 원격에 업로드되지 않는다.
+- **합격 기준**: 스캔 순서와 무관하게 해당 `repo_id`는 항상 `local-only`로 유지되며(더 완화된 `full`로 덮어써지지 않음), 원격에 업로드되지 않는다. 한 클론에만 있는 브랜치가 `daytrace branches`에서 `active`로 남는다. `host_policies` 키를 `https://호스트`로 잘못 쓰면 `invalid_config`로 멈춘다.
