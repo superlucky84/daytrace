@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import { redactText } from './core/redaction.js';
 import path from 'node:path';
 import type { DaytracePaths } from './core/paths.js';
-import type { SessionRef } from './core/types.js';
+import { MiB, pageBytes } from './storage.js';
+import type { RetentionConfig, SessionRef } from './core/types.js';
 import { FTS_COLUMNS, type DaytraceStore } from './store/db.js';
 import { archiveRemote, digest, resolveArchive, unpackCopy } from './sync/archive.js';
 import type { Remote } from './sync/gh-api.js';
@@ -19,18 +20,18 @@ function usage(dir: string) {
     : [];
   return { files: files.length, bytes: files.reduce((n, f) => n + size(path.join(dir, f.name)), 0) };
 }
-export function stats(store: DaytraceStore, paths: DaytracePaths, now = Date.now()) {
+export function diskUsage(paths: DaytracePaths) {
   const cache = usage(paths.transcriptCacheDir),
     outbox = usage(paths.outboxDir);
   const database_bytes = ['', '-wal', '-shm'].reduce((n, s) => n + size(paths.dbPath + s), 0);
+  return { database_bytes, cache, outbox, total_bytes: database_bytes + cache.bytes + outbox.bytes };
+}
+export function stats(store: DaytraceStore, paths: DaytracePaths, now = Date.now()) {
   const count = (sql: string, ...args: string[]) =>
     Number(store.db.prepare('SELECT count(*) AS n FROM ' + sql).get(...args)?.n);
   const since = (days: number) => new Date(now - days * day).toISOString();
   return {
-    database_bytes,
-    cache,
-    outbox,
-    total_bytes: database_bytes + cache.bytes + outbox.bytes,
+    ...diskUsage(paths),
     pending: count('outbox'),
     workstreams: count('workstreams'),
     events: count('events'),
@@ -80,10 +81,18 @@ export function retain(
   dryRun: boolean,
   now = Date.now(),
   scheduled = false,
+  config: RetentionConfig = {},
 ) {
   const cutoff = new Date(now);
   cutoff.setUTCFullYear(cutoff.getUTCFullYear() - 2);
-  const limit = action === 'gc' ? now - 90 * day : cutoff.getTime();
+  const expiry = action === 'gc' ? now - (config.transcript_cache_days ?? 90) * day : cutoff.getTime();
+  const target = action === 'gc' && config.max_local_size_mb ? config.max_local_size_mb * MiB : undefined;
+  const home = store.dbPath === ':memory:' ? cache : path.dirname(store.dbPath);
+  let files = target ? usage(cache).bytes + usage(path.join(home, 'outbox')).bytes : 0;
+  const pressure = target !== undefined && pageBytes(store) + files > target;
+  // A restored or active conversation gets at least one day, even above the target.
+  const limit = pressure ? now - day : expiry;
+  const ages = new Map<string, number>();
   const refs = new Map<string, SessionRef>(),
     protectedRefs = new Set<string>();
   for (const ws of store.listWorkstreams(-1)) {
@@ -99,6 +108,7 @@ export function retain(
         (previous && (previous.session_id !== s.session_id || previous.provider !== s.provider))
       )
         protectedRefs.add(ref);
+      if (pressure) ages.set(ref, Math.max(ages.get(ref) ?? 0, s.last_seen_at ?? 0));
       refs.set(ref, s);
     }
   }
@@ -115,13 +125,20 @@ export function retain(
     eligible = 0,
     changed = 0,
     bytes = 0;
-  const cursor = 'maintenance:cursor:' + action;
+  const cursor = 'maintenance:cursor:' + (pressure ? 'budget' : action);
   let nextCursor: string | undefined;
   const keys = [...refs.keys()].sort();
+  if (pressure) {
+    for (const ref of keys) {
+      const stat = fs.lstatSync(path.join(cache, path.basename(ref)), { throwIfNoEntry: false });
+      ages.set(ref, Math.max(ages.get(ref)!, stat?.mtimeMs ?? 0, Number(meta(store, 'viewed:' + ref) ?? 0)));
+    }
+    keys.sort((a, b) => ages.get(a)! - ages.get(b)!);
+  }
   const last = scheduled ? String(meta(store, cursor) ?? '') : '';
   const start = Math.max(
     0,
-    keys.findIndex((k) => k > last),
+    pressure ? (keys.indexOf(last) + 1) % (keys.length || 1) : keys.findIndex((k) => k > last),
   );
   const pinned = meta(store, 'sync_repo');
   let vault: Vault | undefined;
@@ -142,6 +159,9 @@ export function retain(
       skip('absent_or_recent');
       continue;
     }
+    // Stop early evictions once the live pages and remaining files fit. A preview
+    // counts only file savings because SQLite page reclamation depends on the deletes.
+    if (pressure && ages.get(ref)! > expiry && pageBytes(store, true) + files <= target!) break;
     const archivedKey = 'archived:' + (expected ?? pinned) + ':' + ref;
     const revision = String(session.last_seen_at ?? 0);
     if (scheduled && action === 'archive' && meta(store, archivedKey) === revision) {
@@ -183,7 +203,10 @@ export function retain(
     }
     eligible++;
     bytes += source.data.length;
-    if (dryRun) continue;
+    if (dryRun) {
+      if (pressure) files -= stat!.size;
+      continue;
+    }
     if (action === 'archive') {
       if (!archiveRemote(vault, ref, session, raw)) {
         skip('conflict');
@@ -203,13 +226,19 @@ export function retain(
       }
       put(store, 'sent:' + remote.repo + ':' + ref, digest(source.data));
       fs.unlinkSync(file);
+      if (pressure) files -= current.size;
       store.dropTranscript(session.provider, session.session_id);
     }
     changed++;
   }
+  // Physically return reusable pages when necessary. Never delete the DB or pending data.
+  const vacuum = pressure && !dryRun && pageBytes(store) + files > target! &&
+    (changed > 0 || pageBytes(store, true) < pageBytes(store));
+  if (vacuum) store.db.exec('VACUUM; PRAGMA wal_checkpoint(TRUNCATE)');
   // Retry the same batch on failure or a concurrent edit.
   if (scheduled && !dryRun && nextCursor && !skipped.conflict) put(store, cursor, nextCursor);
-  return { action, dry_run: dryRun, checked, eligible, bytes, changed, skipped };
+  return { action, dry_run: dryRun, checked, eligible, bytes, changed, skipped,
+    ...(target ? { pressure, vacuum, target_bytes: target } : {}) };
 }
 
 export function dailyMaintenance(
@@ -218,6 +247,8 @@ export function dailyMaintenance(
   remote: Remote,
   expected?: string,
   now = Date.now(),
+  config: RetentionConfig = {},
+  gcOnly = false,
 ) {
   // Share a lease across schedulers and agents without holding SQLite open
   // in a write transaction during network requests. Expire after a crash.
@@ -234,6 +265,7 @@ export function dailyMaintenance(
       [];
     const month = new Date(now).toISOString().slice(0, 7);
     for (const action of ['archive', 'gc', 'compact'] as const) {
+      if (gcOnly && action !== 'gc') continue;
       const key = 'maintenance:last:' + action;
       const last = meta(store, key);
       if (
@@ -248,7 +280,7 @@ export function dailyMaintenance(
           put(store, key, month);
           results.push({ action, changed: 1 });
         } else {
-          const result = retain(store, cache, remote, expected, action, false, now, true);
+          const result = retain(store, cache, remote, expected, action, false, now, true, config);
           if (!result.skipped.conflict) put(store, key, String(now));
           results.push(result);
         }

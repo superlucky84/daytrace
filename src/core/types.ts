@@ -199,7 +199,15 @@ export interface WorkspaceRootConfig {
   policy?: SyncPolicy;
 }
 
+export interface RetentionConfig {
+  transcript_cache_days?: number;
+  max_local_size_mb?: number;
+  warning_size_mb?: number;
+  remote_warning_size_mb?: number;
+}
+
 export interface DaytraceConfig {
+  retention?: RetentionConfig;
   schema_version: number;
   machine_id: string;
   store_repo?: string;

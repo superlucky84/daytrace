@@ -36,6 +36,14 @@ const SCHEMA_SQL = `
     value TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS storage_samples (
+    source TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    observed_at INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
+    PRIMARY KEY (source, day)
+  ) WITHOUT ROWID;
+
   CREATE TABLE IF NOT EXISTS events (
     event_id TEXT PRIMARY KEY,
     machine_id TEXT NOT NULL,

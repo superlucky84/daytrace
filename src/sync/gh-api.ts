@@ -108,6 +108,7 @@ interface Content {
 export class Remote {
   repo = '';
   branch = 'main';
+  sizeBytes?: number;
   private gh: Transport;
   private resolved?: { id: string; value: ResolvedKey };
   constructor(
@@ -147,6 +148,9 @@ export class Remote {
     if (info.private !== true || (info.full_name && info.full_name.toLowerCase() !== this.repo.toLowerCase()))
       throw new Error('Refusing unexpected or non-private repository');
     if (typeof info.default_branch === 'string' && info.default_branch) this.branch = info.default_branch;
+    // GitHub's repository size includes Git history and may lag the latest PUT.
+    this.sizeBytes = Number.isSafeInteger(info.size) && info.size >= 0 && Number.isSafeInteger(info.size * 1024)
+      ? info.size * 1024 : undefined;
     return { login, repo: this.repo, permissions: info.permissions };
   }
 

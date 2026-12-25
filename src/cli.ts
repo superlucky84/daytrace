@@ -1,7 +1,8 @@
 import { stricter } from './core/policy.js';
 import { resolveEffectivePolicy } from './collectors/workspace.js';
 import { agentGuide, formatAgentGuide } from './skills/guide.js';
-import { compact, stats, retain } from './retention.js';
+import { formatStorage, MiB, storageReport } from './storage.js';
+import { compact, stats, retain, diskUsage } from './retention.js';
 import { provider } from './ai/provider.js';
 import { query } from './ai/commands.js';
 import { intervalSeconds, schedule } from './skills/schedule.js';
@@ -126,8 +127,8 @@ export function formatHelp(version: string): string {
     '  checkpoint "<note>" Record explicit decision or handoff note',
     '  brief               Summarize active workstreams & open items',
     '  report [--since 7d] [--format standup|weekly|retro]',
-    '  stats               Local storage usage and event growth',
-    '  gc [--dry-run]      Evict verified local copies after 90 days',
+    '  stats [--remote]    Storage, warnings and forecasts. Refresh GitHub size with --remote',
+    '  gc [--dry-run]      Evict verified local copies by age or storage target',
     '  archive [--dry-run] Move remote transcripts to yearly archives after two years',
     '  compact             Rebuild local search and vacuum SQLite',
     '  schedule install [--interval 10m] [--maintenance] | uninstall  Manage macOS launchd capture',
@@ -437,7 +438,30 @@ async function handleRemote(command: string, args: readonly string[], json: bool
   }
   const store = openStore(paths.dbPath, existing);
   try {
-    if (command === 'stats') return print(stats(store, paths));
+    if (command === 'stats') {
+      const local = stats(store, paths);
+      let size: number | undefined;
+      if (args.includes('--remote') && expected) {
+        try {
+          remote.connect(expected);
+          size = remote.sizeBytes;
+        } catch {
+          // A GitHub outage must not prevent local diagnostics.
+        }
+      }
+      const report = storageReport(store, local, existing.retention, expected, size);
+      if (args.includes('--remote') && size === undefined)
+        report.warnings.push('GitHub size unavailable. Showing the last observation if available.');
+      if (json) return print({ ...local, ...report });
+      const mib = (n: number) => (n / MiB).toFixed(2);
+      io.stdout([
+        ...formatStorage(report),
+        `Disk: ${mib(local.total_bytes)} MiB (DB incl. WAL/SHM ${mib(local.database_bytes)}, cache ${mib(local.cache.bytes)}, Outbox ${mib(local.outbox.bytes)})`,
+        `Workstreams: ${local.workstreams} · pending: ${local.pending} · events: ${local.events}`,
+        `Events in last 30 days: ${local.events_last_30d} · previous 30 days: ${local.events_previous_30d}`,
+      ].join('\n') + '\n');
+      return 0;
+    }
     if (command === 'compact') {
       const before = stats(store, paths);
       compact(store);
@@ -445,9 +469,12 @@ async function handleRemote(command: string, args: readonly string[], json: bool
     }
     if (command === 'gc' || command === 'archive') {
       store.applyPolicies(resolveOrCreateMachineId(paths), existing.workspaces ?? []);
-      return print(
-        retain(store, paths.transcriptCacheDir, remote, expected, command, args.includes('--dry-run')),
-      );
+      const preview = args.includes('--dry-run');
+      const result = retain(store, paths.transcriptCacheDir, remote, expected, command, preview,
+        Date.now(), false, existing.retention);
+      if (command === 'gc' && !preview && existing.retention)
+        return print({ ...result, storage: storageReport(store, diskUsage(paths), existing.retention, expected, remote.sizeBytes) });
+      return print(result);
     }
     if (MEMORY.includes(command) && !(command === 'show' && args.includes('--transcript'))) {
       const env = detectEnvKind(process.env, existing.env);
@@ -546,7 +573,13 @@ async function handleRemote(command: string, args: readonly string[], json: bool
       const transcripts = restore
         ? pullTranscripts(store, paths.transcriptCacheDir, remote, Number(days.values[0] ?? 30))
         : undefined;
-      return print({ ...result, transcripts });
+      let storage;
+      try {
+        storage = storageReport(store, diskUsage(paths), existing.retention, result.repo, remote.sizeBytes);
+      } catch {
+        storage = { warnings: ['Could not sample storage. Run daytrace stats.'] };
+      }
+      return print({ ...result, transcripts, storage });
     }
     const id = args.find((a) => !a.startsWith('-'));
     if (!id) throw new Error('Usage: daytrace show <id> --transcript');
@@ -628,7 +661,8 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     if (MAINTENANCE.includes(firstPositional)) {
       const args = argv.filter((_, i) => i !== argv.indexOf(firstPositional));
       const canPreview = firstPositional === 'gc' || firstPositional === 'archive';
-      if (args.some((arg) => arg !== '--json' && !(canPreview && arg === '--dry-run')))
+      if (args.some((arg) => arg !== '--json' && !(canPreview && arg === '--dry-run') &&
+        !(firstPositional === 'stats' && arg === '--remote')))
         throw new Error('Unexpected option for ' + firstPositional);
       return await handleRemote(firstPositional, args, jsonMode, io);
     }

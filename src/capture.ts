@@ -22,7 +22,8 @@ import {
 } from './core/paths.js';
 import { hostRules, stricter } from './core/policy.js';
 import type { DaytraceConfig, SyncPolicy, WorkspaceProfile, WorkspaceRootConfig } from './core/types.js';
-import { dailyMaintenance } from './retention.js';
+import { storageReport, validateRetention } from './storage.js';
+import { dailyMaintenance, diskUsage } from './retention.js';
 import { readPortable } from './skills/install.js';
 import { DaytraceStore } from './store/db.js';
 import { Remote } from './sync/gh-api.js';
@@ -72,6 +73,7 @@ export function readConfig(configPath: string): Partial<DaytraceConfig> {
 export function openStore(dbPath: string, cfg: Partial<DaytraceConfig>) {
   let rules;
   try {
+    validateRetention(cfg.retention);
     rules = hostRules(cfg);
   } catch (error) {
     throw new CliError('invalid_config', (error as Error).message);
@@ -297,6 +299,7 @@ export async function runCapture(
       scope,
     );
     let result;
+    let remoteBytes: number | undefined;
     if (capture) {
       const { expected, remote } = destination(cfg);
       try {
@@ -324,6 +327,7 @@ export async function runCapture(
         });
         throw error;
       }
+      remoteBytes = remote.sizeBytes;
       recordCapture(paths.homeDir, {
         at: new Date(started).toISOString(),
         ok: true,
@@ -333,12 +337,22 @@ export async function runCapture(
         sessions: agents?.sessions_updated ?? 0,
       });
     }
-    const maintenance =
-      result && !skipAgents && argv.includes('--maintenance')
-        ? dailyMaintenance(store, paths.transcriptCacheDir, destination(cfg).remote, result.repo)
-        : undefined;
+    const maintain = argv.includes('--maintenance');
+    const maintenance = result && !skipAgents && (maintain || cfg.retention?.max_local_size_mb)
+      ? dailyMaintenance(store, paths.transcriptCacheDir, destination(cfg).remote, result.repo,
+          Date.now(), cfg.retention, !maintain)
+      : undefined;
     const human: string[] = [];
     const warnings: string[] = [];
+    let storage;
+    if (result) {
+      try {
+        storage = storageReport(store, diskUsage(paths), cfg.retention, result.repo, remoteBytes);
+        warnings.push(...storage.warnings);
+      } catch {
+        warnings.push('Could not sample storage. Run daytrace stats.');
+      }
+    }
     if (reasons.size) warnings.push('AI fallback: ' + [...reasons].join(', '));
     if (ai.failed) warnings.push(`AI summaries pending retry: ${ai.failed}`);
     for (const r of repos)
@@ -366,6 +380,7 @@ export async function runCapture(
       warnings,
       data: {
         maintenance,
+        storage,
         command: capture ? 'capture' : 'scan',
         ai: { ...ai, fallbacks: [...reasons] },
         sync: result,

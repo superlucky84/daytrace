@@ -279,8 +279,8 @@ Files:
 
 ## 현재 인계
 
-- **최신 상태 (2026-12-25)**: `feat/e2e-encryption-recall`에서 Phase 10.5까지 자동 검증을 마쳤다. 0.2.0 배포 후보는 아직 게시하지 않았다. [결과와 재현 방법](evidence/phase10/RESULTS.md)
-- **검증**: Linux Node 24.19.0에서 `npm run check` 성공(150개 통과, 실패 0개, 1개 생략 후 가상 터미널에서 별도 검증). `npm run bench:phase10`의 모든 p95 기준을 충족했다. 실제 macOS Keychain, 실제 GitHub 저장소, Node 22, 실제 대화 기록 검증은 남았다.
+- **최신 상태 (2026-12-25)**: `feat/e2e-encryption-recall`에서 Phase 10.5와 저장 공간 관리(RQ-26) 자동 검증을 마쳤다. 0.2.0 배포 후보는 아직 게시하지 않았다. [결과와 재현 방법](evidence/phase10/RESULTS.md)
+- **검증**: Linux Node 24.19.0에서 `npm run check` 성공(저장 공간 관리 추가 후 154개 통과, 실패 0개, 1개 생략 후 가상 터미널에서 별도 검증). `npm run bench:phase10`의 모든 p95 기준을 충족했다. 실제 macOS Keychain, 실제 GitHub 저장소, Node 22, 실제 대화 기록 검증은 남았다.
 - **미결 사항**:
   - 릴리스 직전 `superlucky84/daytrace` PUBLIC 전환+OIDC `--provenance` 재등록 vs PRIVATE 유지·`--provenance` 제외 확인.
 - **테스트 주의**: CLI를 띄우는 테스트는 `test/support/env.ts`의 `guarded()`를 쓴다. 임시 `HOME`만으로는 로그인 Keychain과 `launchd`가 격리되지 않는다.
@@ -506,3 +506,13 @@ Refs: RQ-07, RQ-08, RQ-20, RQ-21, RQ-22, RQ-23, RQ-24, RQ-25, DC-15, DC-16, DC-1
 Files:
 - `test/phase10-integration.test.ts`, `test/support/machines.ts` (new)
 - `package.json`, `package-lock.json`, `test/key.test.ts`, `test/npx.test.ts`, `docs/MANUAL_TEST_CHECKLIST.md`, `docs/evidence/phase10/RESULTS.md`, `docs/IMPLEMENT.md` (modified)
+
+## 저장 공간 관리 (RQ-26, DC-20)
+- `stats`에서 로컬 용량과 저장한 GitHub 관측값을 확인한다. `stats --remote`는 저장소 크기를 갱신한다. 하루 이상 떨어진 관측값부터 1년·3년 추정치를 제공한다.
+- `retention` 설정으로 기간과 경고 기준을 지정한다. 로컬 목표가 있는 경우 동기화에 성공한 일반 수집에도 일일 GC를 적용한다. 제한·미전송·요약 대기·최근 사용 대화는 남긴다.
+- 파일 기반 SQLite와 모의 GitHub로 합성 대화 14개를 수집한 뒤 1 MiB 목표로 12개를 정리했다. 관리 대상 용량이 2,183,534바이트에서 948,571바이트로 줄었다. 원격 쓰기는 없었고 정리한 대화를 다시 다운로드해 원문과 인덱스를 확인했다.
+- 저장 공간 관리가 포함된 0.2.0 tarball은 99개 파일, 142,700바이트이며 이전 Phase 10.5 후보와 다르다. 이 패키지의 CLI로 용량 및 멀티 머신 복원 테스트를 통과했다.
+
+Files:
+- `src/storage.ts`, `test/storage.test.ts` (new)
+- `src/capture.ts`, `src/cli.ts`, `src/core/types.ts`, `src/retention.ts`, `src/store/db.ts`, `src/sync/gh-api.ts`, `test/support/github.ts`, `test/sync.test.ts`, `README.md`, `docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/MANUAL_TEST_CHECKLIST.md`, `docs/IMPLEMENT.md` (modified)

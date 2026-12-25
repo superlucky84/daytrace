@@ -305,6 +305,7 @@ it('keeps independent checkpoints when skipping agent-derived fields', (t) => {
   assert.doesNotMatch(text(files, 'workstreams.json'), /codex/);
 });
 
+import { pageBytes, MiB } from '../src/storage.js';
 import { retain, compact, stats, dailyMaintenance } from '../src/retention.js';
 import { resolveDaytracePaths } from '../src/core/paths.js';
 import { plist } from '../src/skills/schedule.js';
@@ -664,4 +665,36 @@ it('treats only project checkouts as repositories when judging a session', (t) =
   git(home);
   assert.equal(judge(path.join(home, '.vimrc')), true);
   assert.equal(judge(path.join(other, 'main.ts')), false);
+});
+
+it('evicts older verified cache entries first under pressure and stops at the target', (t) => {
+  const { store, cache, add } = fixture(t);
+  const { remote, files } = fake();
+  const ids = ['newer', 'older', 'restricted', 'pending', 'missing', 'fresh', 'different'];
+  const paths = new Map(ids.map((id) => [id, add(id, 'full')]));
+  const file = (id: string) => path.join(cache, path.basename(paths.get(id)!));
+  const day = 86400000;
+  const when = now.getTime() + 10 * day;
+  sync(store, 'cloud', cache, repo, remote, now);
+  for (const id of ids) {
+    const stamp = new Date(when - (id === 'fresh' ? 0 : id === 'newer' ? 3 : id === 'older' ? 6 : 8) * day);
+    if (id === 'different') fs.writeFileSync(file(id), gzipSync('not the same'));
+    fs.utimesSync(file(id), stamp, stamp);
+  }
+  store.setRepoPolicy({ repo_id: 'restricted', profile: 'personal', policy: 'local-only', updated_at: 2 });
+  store.enqueueOutbox({ id: 'sync:cloud:' + paths.get('pending'), kind: 'transcript', payload_json: '{}', created_at: 1, retry_count: 0 });
+  files.delete(at(paths.get('missing')!));
+  // A synthetic cache file fills the budget except for one excess byte.
+  const bytes = ids.reduce((n, id) => n + fs.statSync(file(id)).size, 0);
+  fs.writeFileSync(path.join(cache, 'other.json.gz'), Buffer.alloc(MiB - pageBytes(store, true) - bytes + 1));
+  const budget = { max_local_size_mb: 1 };
+  assert.equal(retain(store, cache, remote, repo, 'gc', false, when).changed, 0);
+  const preview = retain(store, cache, remote, repo, 'gc', true, when, false, budget);
+  assert.equal(preview.eligible, 1);
+  assert.ok(ids.every((id) => fs.existsSync(file(id))));
+  const result = dailyMaintenance(store, cache, remote, repo, when, budget, true);
+  assert.equal(result?.[0]?.changed, 1);
+  for (const id of ids) assert.equal(fs.existsSync(file(id)), id !== 'older', id);
+  assert.ok(files.has(at(paths.get('older')!)));
+  assert.equal(retain(store, cache, remote, repo, 'gc', true, when, false, { transcript_cache_days: 2 }).eligible, 1);
 });

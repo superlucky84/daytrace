@@ -111,6 +111,31 @@ npx -y @kimjinwoo/daytrace@latest doctor
 - **같은 저장소를 여러 곳에 클론했다면** 가장 엄격한 클론의 정책을 모두가 따릅니다.
 - `scan`·`capture`에 준 `--policy`는 더 엄격하게만 바꾸고 다음 자동 수집에도 남습니다. 풀려면 `daytrace scan --root 폴더 --policy full --force-policy`를 실행하세요. 등록한 폴더와 호스트 규칙은 이것으로도 풀리지 않습니다.
 
+### 용량 확인과 자동 정리
+
+`daytrace stats`는 인터넷 연결 없이 로컬 사용량과 마지막 GitHub 관측값을 보여 줍니다. `daytrace stats --remote`는 설정된 비공개 저장소의 크기를 갱신합니다. GitHub 수치는 Git 이력을 포함하고 최신 업로드가 늦게 반영될 수 있습니다. 조회 실패 시 마지막 관측 시각과 경고를 확인하세요. 자동화에는 `--json`을 사용하세요.
+
+`stats`와 성공한 `capture`·`sync`는 이 기기에 날짜별 마지막 관측값을 기록합니다. 최근 30일 안에 24시간 이상 떨어진 표본이 있어야 1년·3년 예상 용량이 나옵니다. 관측 기간의 하루 평균 순증가량이 유지된다고 가정하므로 대량 복원이나 정리 직후에는 오차가 클 수 있습니다.
+
+기존 `~/.local/share/daytrace/config.json`에 아래 `retention` 항목을 추가하면 이 기기의 정리 목표와 경고 기준을 정할 수 있습니다. `DAYTRACE_HOME`을 지정했다면 그 폴더의 설정을 사용합니다.
+
+```json
+{
+  "retention": {
+    "transcript_cache_days": 90,
+    "max_local_size_mb": 1024,
+    "warning_size_mb": 800,
+    "remote_warning_size_mb": 2048
+  }
+}
+```
+
+- 모든 값은 선택 사항이며 양의 정수입니다. 용량 단위는 MiB입니다. 기본 보관 기간은 90일이며, 용량 목표와 경고는 설정한 경우에만 적용합니다. 로컬 경고 기준은 목표 이하여야 합니다.
+- `Local`은 SQLite 페이지와 압축 대화 캐시, Outbox 파일을 합한 값으로 정리와 예측에 씁니다. `Disk`는 SQLite 임시 파일(WAL·SHM)까지 포함한 파일 크기 합계입니다. 에이전트 원본 로그와 실행 파일은 제외합니다.
+- 목표를 넘으면 최근 24시간 동안 사용하지 않은 대화 중 원격 사본이 동일한 것부터 오래된 순으로 로컬 캐시와 본문 검색 인덱스를 정리합니다. 원격 기록은 유지됩니다. 정리된 본문은 온라인에서 `daytrace show ID --transcript`로 복원할 수 있습니다.
+- 미전송·정책 제한·요약 대기 자료와 Git 이력은 남깁니다. 저장을 강제로 차단하지 않으므로 정리 후에도 목표를 넘을 수 있습니다. 원격 기준은 경고에만 쓰입니다.
+- `daytrace gc --dry-run`으로 후보를 확인하고 `daytrace gc`로 적용합니다. 미리보기는 DB에서 회수할 페이지를 예측하지 않아 실제보다 후보가 많을 수 있습니다. 목표가 설정되면 일반 `capture`도 동기화 성공 후 하루 한 번 최대 25개를 검사합니다. `--no-agents` 실행은 자동 정리를 건너뜁니다.
+
 ## Check the result
 
 ```sh
@@ -221,14 +246,15 @@ Run `npm run bench:phase6` separately with at least 1.2 GiB of free temporary st
 Upgrade **every client** before using `archive` or enabling automatic maintenance. Older clients cannot follow the new archive pointers.
 
 ```sh
-daytrace stats
+daytrace stats --remote
+daytrace stats --json
 daytrace gc --dry-run
 daytrace archive --dry-run
 ```
 
-`stats` reports local database, cache and Outbox sizes in bytes and compares event counts for the last two 30-day periods. Previews verify remote content and report candidate counts, compressed bytes and skip reasons. Remove `--dry-run` to apply either operation. A run can stop after partial progress on a network or integrity error. Fix the error and run it again.
+`stats` reports local database, cache and Outbox sizes in bytes and compares event counts for the last two 30-day periods. Use `--json` for byte counts and `--remote` to refresh GitHub repository size. The local target and projections use SQLite pages plus cache and Outbox files, excluding transient WAL and SHM overhead. Forecasts use net growth across at least 24 hours of observations in the last 30 days. Previews verify remote content and report candidate counts, payload bytes and skip reasons. Remove `--dry-run` to apply either operation. A run can stop after partial progress on a network or integrity error. Fix the error and run it again.
 
-* `gc` evicts local transcript copies after 90 days of inactivity only when the private store has an identical copy. Use `daytrace show ID --transcript` online to restore one. Offline access to evicted conversations requires a previous restore.
+* `gc` evicts local transcript copies after 90 days of inactivity by default, only when the private store has an identical copy. Use `daytrace show ID --transcript` online to restore one. Offline access to evicted conversations requires a previous restore.
 * `archive` moves distilled conversations inactive for two years into `archives/YYYY/` in the private store. A verified pointer at the original path preserves lookup by ID. Git history remains intact and remote repository size can grow.
 * `compact` rebuilds local full-text search and vacuums SQLite. It requires temporary disk space and can also be run manually while the database is idle.
 
@@ -236,13 +262,13 @@ Maintenance keeps summaries, decisions, checkpoints, Git events, document locati
 
 ### Automatic maintenance from an agent
 
-After upgrading all clients, refresh managed skills with `daytrace skill install`. Claude Code hooks and the macOS schedule pass `--maintenance`. Where nothing collects automatically (Codex or Antigravity in a temporary cloud VM), the skills run `daytrace capture --maintenance --json` before the VM closes. No scheduler is required. If session export is disallowed, the skill uses `--no-agents` and skips automatic maintenance. A plain `capture` without `--maintenance` also skips it.
+After upgrading all clients, refresh managed skills with `daytrace skill install`. Claude Code hooks and the macOS schedule pass `--maintenance`. Where nothing collects automatically (Codex or Antigravity in a temporary cloud VM), the skills run `daytrace capture --maintenance --json` before the VM closes. No scheduler is required. If session export is disallowed, the skill uses `--no-agents` and skips automatic maintenance. A plain `capture` skips maintenance unless `retention.max_local_size_mb` is set. That setting enables daily GC and allows earlier eviction of verified copies inactive for at least one day, oldest first. The target is best effort. Set `retention.warning_size_mb` and `retention.remote_warning_size_mb` to enable warnings in MiB. Override the normal age with `retention.transcript_cache_days`.
 
 After sync succeeds, archive and gc each check up to 25 eligible remote candidates every 24 hours. Compact runs on the first eligible capture of each UTC calendar month. The CLI shares these timestamps across agents and scheduled runs using the same `DAYTRACE_HOME`. A fresh VM with an empty database has its own schedule. Maintenance covers the local database and known eligible sessions across the store, even when capture targets a single root.
 
 Check the JSON `maintenance` array for per-job errors. Successful sync remains successful when a maintenance job fails. The next eligible capture retries failed jobs. Abrupt termination can delay maintenance until the next capture and a stale lock expires after 30 minutes.
 
-For unattended runs on macOS, `setup` installs `daytrace schedule install --interval 10m --maintenance`, which targets all registered roots. To disable scheduled cleanup, repeat the scheduling command without `--maintenance`. External schedulers (cron, systemd timers) can run `daytrace capture --scheduled --maintenance` with registered workspaces.
+For unattended runs on macOS, `setup` installs `daytrace schedule install --interval 10m --maintenance`, which targets all registered roots. To disable scheduled cleanup, remove the optional storage target and repeat the scheduling command without `--maintenance`. External schedulers (cron, systemd timers) can run `daytrace capture --scheduled --maintenance` with registered workspaces.
 
 ## Previous versions (0.1.x)
 

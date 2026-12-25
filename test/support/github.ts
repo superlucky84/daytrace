@@ -117,7 +117,7 @@ if(process.env.FAIL_GH) process.exit(1);
 if(cmd==='auth' && route==='token') console.log('personal-token');
 else if(route==='user') console.log(process.env.GH_TOKEN==='personal-token'?'personal':'company');
 else if(process.env.GH_TOKEN!=='personal-token') process.exit(1);
-else if(route===repo) console.log(JSON.stringify({private:true,full_name:'personal/memory',permissions:{push:true}}));
+else if(route===repo) console.log(JSON.stringify({private:true,size:2048,full_name:'personal/memory',permissions:{push:true}}));
 else if(route.startsWith(repo+'/contents/')){
  const file=path.join(root,route.slice((repo+'/contents/').length));
  if(!file.startsWith(root+path.sep)) process.exit(1);
