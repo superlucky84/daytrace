@@ -127,6 +127,8 @@ export async function branches(store: DaytraceStore, machine: string, args: read
     await mapLimit(started, 8, async (dir) => [dir, await lastCheckouts(dir)] as const),
   );
 
+  // A repository can have hundreds of branches with the same fallback path.
+  const paths = new Map(store.listMachinePaths(machine).map((m) => [m.repo_id, m.local_path]));
   const rows: { row: BranchRow; source: Entry }[] = [];
   for (const source of entries.values()) {
     const { repo_id, name, record } = source;
@@ -184,7 +186,7 @@ export async function branches(store: DaytraceStore, machine: string, args: read
       }
       row.last_activity_at = row.state === record?.state && row.state !== 'active' ? record.last_seen_at : worked || (record?.last_seen_at ?? 0);
       row.commit = own.flatMap((c) => (c.branches.length === 1 ? (c.commits ?? []) : [])).sort((a, b) => b.at - a.at)[0];
-      row.local_path = store.resolveMachinePath(machine, repo_id);
+      row.local_path = paths.get(repo_id) ?? null;
     }
     rows.push({ row, source });
   }

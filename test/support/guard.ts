@@ -50,7 +50,14 @@ for (const name of ['spawnSync', 'execFileSync'] as const) {
         : file === '/bin/launchctl'
           ? fakeLaunchctl(args)
           : undefined;
-    if (!result) return original(file, args, options);
+    if (!result) {
+      const child = original(file, args, options);
+      // Terminate only the guarded CLI after the fake server commits, before sync records a receipt.
+      if (process.env.TEST_EXIT_AFTER_CATALOG && process.env.TEST_STORE && file === 'gh' &&
+          args[1]?.endsWith('/contents/catalog.enc') && args.includes('PUT') && (child as Result).status === 0)
+        process.exit(77);
+      return child;
+    }
     if (name === 'spawnSync') return result;
     if (result.status) throw Object.assign(new Error('Command failed: ' + file), result);
     return result.stdout;

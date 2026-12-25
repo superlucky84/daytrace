@@ -1,100 +1,16 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { it, type TestContext } from 'node:test';
-import { guarded, OTHER_KEY, TEST_KEY } from './support/env.js';
-import { installGh } from './support/github.js';
+import { it } from 'node:test';
+import { OTHER_KEY, TEST_KEY } from './support/env.js';
+import { world } from './support/machines.js';
 import { codec, readTree } from './support/store.js';
 
 const cli = path.resolve('bin/daytrace.js');
 const EXPECT = '/usr/bin/expect';
 const STORE = ['--store', 'personal/memory'];
 const saved = process.platform === 'darwin' ? 'keychain' : 'file';
-
-/** A fake GitHub and any number of computers. No key is set unless a test does it. */
-function world(t: TestContext) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dt-keycli-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const bin = path.join(dir, 'bin');
-  installGh(bin);
-  const store = path.join(dir, 'store');
-  fs.mkdirSync(store);
-  const log = path.join(dir, 'gh.log');
-  const calls = (): { args: string[]; put: boolean; message?: string; key?: string }[] =>
-    fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
-
-  const computer = (name: string) => {
-    const home = path.join(dir, name);
-    fs.mkdirSync(home);
-    // Outside HOME, so a search of HOME finds only leaks.
-    const keychain = path.join(dir, name + '-keychain.json');
-    const env = guarded({
-      DAYTRACE_KEY: '',
-      HOME: home,
-      PATH: bin + path.delimiter + process.env.PATH,
-      DAYTRACE_HOME: path.join(home, 'data'),
-      XDG_CONFIG_HOME: path.join(home, '.config'),
-      CODEX_HOME: path.join(home, '.codex'),
-      TEST_STORE: store,
-      TEST_GH_LOG: log,
-      TEST_KEYCHAIN: keychain,
-      GH_TOKEN: 'personal-token',
-      GIT_CONFIG_NOSYSTEM: '1',
-    });
-    const run = (args: string[], options: { code?: number; input?: string; env?: Record<string, string> } = {}) => {
-      const result = spawnSync(process.execPath, [cli, ...args], {
-        cwd: home,
-        encoding: 'utf8',
-        input: options.input ?? '',
-        env: { ...env, ...options.env },
-      });
-      assert.equal(result.status, options.code ?? 0, result.stdout + result.stderr);
-      return { out: result.stdout, err: result.stderr };
-    };
-    const json = (args: string[], options?: Parameters<typeof run>[1]) => {
-      const { out, err } = run([...args, '--json'], options);
-      assert.doesNotMatch(out + err, /dtk1_[\w-]/, 'JSON output never holds a key');
-      return JSON.parse(out);
-    };
-    const keyFile = path.join(home, 'data', 'store.key');
-    const storedKey = () => {
-      if (process.platform !== 'darwin') return fs.existsSync(keyFile) ? fs.readFileSync(keyFile, 'utf8').trim() : undefined;
-      if (!fs.existsSync(keychain)) return undefined;
-      return JSON.parse(fs.readFileSync(keychain, 'utf8'))['io.daytrace.store-key|personal/memory'] as string | undefined;
-    };
-    /** Files under this HOME that hold the key, other than the documented key file. */
-    const leaks = (key: string) =>
-      [...readTree(home)].filter(([file, data]) => path.join(home, file) !== keyFile && data.includes(key)).map(([file]) => file);
-    /** A Git repository with one Claude Code conversation about it. */
-    const work = (body: string, session: string) => {
-      const repo = path.join(home, 'dev', 'alpha');
-      fs.mkdirSync(repo, { recursive: true });
-      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, env: { ...process.env, ...env } });
-      git('init', '-q', '-b', 'main');
-      git('remote', 'add', 'origin', 'https://github.com/demo/alpha.git');
-      fs.writeFileSync(path.join(repo, 'README.md'), 'alpha\n');
-      git('add', '.');
-      git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.org', 'commit', '-qm', 'start alpha');
-      const logs = path.join(home, '.claude', 'projects', 'alpha');
-      fs.mkdirSync(logs, { recursive: true });
-      fs.writeFileSync(
-        path.join(logs, session + '.jsonl'),
-        JSON.stringify({
-          sessionId: session,
-          cwd: repo,
-          type: 'user',
-          timestamp: new Date(Date.now() - 60_000).toISOString(),
-          message: { role: 'user', content: body },
-        }) + '\n',
-      );
-      return path.dirname(repo);
-    };
-    return { home, env, run, json, storedKey, leaks, work };
-  };
-  return { dir, store, calls, computer };
-}
 
 it('creates one key, shows it apart from the guidance and never replaces it', (t) => {
   const w = world(t);
@@ -139,7 +55,15 @@ it('uploads only after a key exists and restores on a second computer from one l
   assert.equal(denied.error, 'encryption_key_missing');
   assert.ok(denied.outbox > 0);
   assert.equal(mac.json(['capture'], { code: 1 }).error, 'encryption_key_missing');
-  assert.equal(mac.json(['doctor'], { code: 1 }).error, 'encryption_key_missing');
+  // Exercise the hook worker synchronously, without leaving a detached process behind.
+  fs.writeFileSync(path.join(mac.env.DAYTRACE_HOME!, 'capture.dirty'), 'session-end');
+  assert.deepEqual(mac.run(['hook', 'run']), { out: '', err: '' });
+  const pending = mac.json(['doctor'], { code: 1 });
+  assert.equal(pending.last_capture.trigger, 'hook');
+  assert.equal(pending.last_capture.ok, false);
+  assert.equal(pending.last_capture.code, 'encryption_key_missing');
+  assert.equal(pending.error, 'encryption_key_missing');
+  assert.ok(pending.outbox >= denied.outbox);
   assert.deepEqual(fs.readdirSync(w.store), []);
   assert.equal(w.calls().filter((c) => c.put).length, 0);
 
@@ -258,4 +182,24 @@ it('hides the recovery key typed on a terminal and lets Ctrl-C cancel', { skip: 
   assert.equal(done.code, 0, done.screen);
   assert.equal(mac.storedKey(), TEST_KEY);
   for (const { screen } of [cancelled, done]) assert.ok(!screen.includes(TEST_KEY.slice(0, 12)), screen);
+});
+
+it('resumes after process exit between a catalog PUT and its local receipt', (t) => {
+  const w = world(t);
+  const pc = w.computer('retry');
+  const dev = pc.work('resume my conversation', 'retry-session');
+  pc.run(['setup', ...STORE, '--personal', dev, '--offline', '--no-hooks', '--no-schedule']);
+  pc.run(['sync'], { code: 77, env: { DAYTRACE_KEY: TEST_KEY, TEST_EXIT_AFTER_CATALOG: '1' } });
+  const before = readTree(w.store);
+  assert.ok(before.has('catalog.enc'));
+  assert.ok(pc.json(['doctor'], { code: 1 }).outbox > 0);
+  const retry = () => pc.json(['sync'], { env: { DAYTRACE_KEY: TEST_KEY } });
+  assert.equal(retry().outbox, 0);
+  const restored = readTree(w.store);
+  assert.ok(codec().all(restored).includes('resume my conversation'));
+  for (const [file, data] of before) assert.deepEqual(restored.get(file), data, file);
+  assert.equal(retry().outbox, 0);
+  const puts = w.calls().filter((c) => c.put).map((c) => c.args[1]);
+  assert.equal(puts.length, restored.size);
+  assert.equal(new Set(puts).size, puts.length);
 });

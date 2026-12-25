@@ -405,7 +405,8 @@ it('summarizes a session by its title or first request, not a mid-turn note', as
   const claudeRoot = path.join(dir, 'claude');
   const file = path.join(claudeRoot, 'projects', '-work', 's-1.jsonl');
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const line = (rec: object) => fs.appendFileSync(file, JSON.stringify({ sessionId: 's-1', cwd: dir, ...rec }) + '\n');
+  // An unmapped session, even when the temp directory itself lives under a checkout.
+  const line = (rec: object) => fs.appendFileSync(file, JSON.stringify({ sessionId: 's-1', ...rec }) + '\n');
   const scan = () =>
     scanAgentLogs({ store, machineId: 'm', env: 'local', transcriptCacheDir: path.join(dir, 'cache'),
       codexHome: path.join(dir, 'none'), claudeRoot, antigravityRoots: [], wmuxDbPath: path.join(dir, 'none') });

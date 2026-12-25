@@ -398,7 +398,7 @@ it('gives every clone of a repository the strictest policy, in any scan order', 
 it('uploads nothing of a repository with one local-only clone', (t) => {
   const { dir, checkout, open } = world(t);
   checkout('a/shop').commit('x.txt', 'secret-subject-a');
-  checkout('b/shop').commit('y.txt', 'secret-subject-b');
+  for (let i = 0; i < 6; i++) checkout('b/shop-' + i).commit('y.txt', 'secret-subject-' + i);
   checkout('b/blog', 'git@github.com:demo/blog.git').commit('z.txt', 'public-subject');
   const roots = [personal(path.join(dir, 'a'), 'local-only'), personal(path.join(dir, 'b'))];
   const remote = github('personal/memory');
@@ -534,7 +534,7 @@ it('never calls a branch deleted while another clone has it', (t) => {
 
 it('shares conversations held in any registered clone, with their files', async (t) => {
   const { dir, checkout, open } = world(t);
-  const clones = [checkout('dev/shop-1'), checkout('dev/shop-2'), checkout('dev/shop-3')];
+  const clones = Array.from({ length: 7 }, (_, i) => checkout('dev/shop-' + i));
   const store = open();
   const roots = [personal(path.join(dir, 'dev'))];
   scan(store, roots);
@@ -554,11 +554,11 @@ it('shares conversations held in any registered clone, with their files', async 
     store, machineId: 'mac', env: 'local', roots, transcriptCacheDir: path.join(dir, 'cache'), claudeRoot: path.join(dir, 'claude'),
     codexHome: dir, antigravityRoots: [], wmuxDbPath: path.join(dir, 'none'), tempRoots: [],
   });
-  for (const i of [0, 1, 2]) {
+  for (const i of clones.keys()) {
     assert.equal(store.blockedSession('claude', 's' + i), false, 'clone ' + i);
     assert.ok(store.sessionWorkstream('claude', 's' + i)!.files!.some((f) => f.path === `src/f${i}.ts`));
   }
-  const { results } = (await trace(store, 'mac', ['src/f1.ts'], clones[2]!.root)).data;
+  const { results } = (await trace(store, 'mac', ['src/f1.ts'], clones[6]!.root)).data;
   assert.deepEqual(results.map((e) => e.kind === 'session' && e.session_id), ['s1'], 'found from another clone');
 });
 

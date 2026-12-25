@@ -115,7 +115,9 @@ it('writes the documented envelope and opens it again', () => {
   const { enc } = deriveKeys(master);
   const sealed = seal(enc, file, plain);
   assert.deepEqual(unseal(enc, file, sealed), plain);
-  assert.notDeepEqual(seal(enc, file, plain), sealed, 'every envelope has its own IV');
+  const second = seal(enc, file, plain);
+  assert.notDeepEqual(second.subarray(5, 17), sealed.subarray(5, 17), 'fresh IV');
+  assert.notDeepEqual(second.subarray(33), sealed.subarray(33), 'different ciphertext');
 
   // Read by hand from DESIGN 10.1, so stored data stays readable if the code changes.
   const key = Buffer.from(hkdfSync('sha256', master, '', 'daytrace-v2-enc', 32));
@@ -193,8 +195,10 @@ it('looks for the key in the environment, then the Keychain, then a private file
   const file = path.join(home, 'store.key');
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.deepEqual(lookupKey(repo, linux), { key, source: 'file' });
-  fs.chmodSync(file, 0o640);
-  assert.throws(() => lookupKey(repo, linux), { code: 'insecure_key_file' });
+  for (const mode of [0o640, 0o644]) {
+    fs.chmodSync(file, mode);
+    assert.throws(() => lookupKey(repo, linux), { code: 'insecure_key_file' });
+  }
 
   // The variable wins everywhere, and a broken value never falls back to another key.
   for (const where of [mac, linux]) {
@@ -211,11 +215,13 @@ it('shows nothing readable in file names, contents or commit messages', (t) => {
   const hub = github(repo, { trees: true });
   const a = computer(t, hub, 'kim-macbook.corp.example');
   const ref = a.add('5f1c-session-PAY-4821', {
-    repo_id: 'github.com/acme-corp/billing-core',
-    body: '환불 재시도 로직을 고치자 refund-retry-secret',
+    repo_id: 'git.corp.example/acme-corp/billing-core',
+    body: '환불 재시도 로직을 고치자 refund-retry-secret https://jira.corp.example/browse/PAY-4821',
   });
   a.push();
   const secrets = [
+    'git.corp.example', 'https://jira.corp.example/browse/PAY-4821', 'jira.corp.example',
+    'src/5f1c-session-PAY-4821.ts', 'feature/5f1c-session-PAY-4821', '5f1c-session-PAY-4821',
     'acme-corp', 'billing-core', 'PAY-4821', '5f1c-session', 'kim-macbook', 'corp.example',
     'refund-retry-secret', '환불', 'feature/', 'claude', 'transcripts', 'agent_session', 'workstream',
   ];

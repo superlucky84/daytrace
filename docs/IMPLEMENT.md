@@ -1,7 +1,7 @@
 # daytrace — 구현 계획
 
-- 상태: v0.1.6 구현 완료 후 2026-12-22 운영 중단·npm unpublish. 2026-12-23 **Phase 10(v0.2.0: 단일 저장소 E2E 전체 암호화 + 체감 핵심 개선)** 계획 및 결정 체크리스트(`DC-15`~`DC-19`) 확정 완료 (`feat/e2e-encryption-recall` 브랜치). **Phase 10.1~10.3 구현·자동 검증 완료, Phase 10.4 착수 전**
-- 갱신일: 2026-12-24
+- 상태: v0.1.6 구현 완료 후 2026-12-22 운영 중단·npm unpublish. 2026-12-23 **Phase 10(v0.2.0: 단일 저장소 E2E 전체 암호화 + 체감 핵심 개선)** 계획 및 결정 체크리스트(`DC-15`~`DC-19`) 확정 완료 (`feat/e2e-encryption-recall` 브랜치). **Phase 10.1~10.5 자동 검증 완료, 실환경 검증 및 게시 대기**
+- 갱신일: 2026-12-25
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)
 
 ## 실행 원칙
@@ -279,12 +279,12 @@ Files:
 
 ## 현재 인계
 
-- **최신 상태 (2026-12-24)**: `feat/e2e-encryption-recall` 브랜치에서 Phase 10.1(E2E 암호화), 10.2(대화 본문 검색), 10.3(`branches`·`trace`·클론별 정책)의 코드와 자동 테스트를 마쳤다. Phase 10.4~10.5는 착수 전이다.
-- **검증**: 타입 검사, 빌드, 전체 테스트 149개 통과(`npm run check`와 같은 검사를 나눠서 동시에 실행). 실제 macOS Keychain, 실제 GitHub 저장소, Linux, Node 22, 실제 대화 기록에서는 실행하지 않았다(`M-15`~`M-20`).
+- **최신 상태 (2026-12-25)**: `feat/e2e-encryption-recall`에서 Phase 10.5까지 자동 검증을 마쳤다. 0.2.0 배포 후보는 아직 게시하지 않았다. [결과와 재현 방법](evidence/phase10/RESULTS.md)
+- **검증**: Linux Node 24.19.0에서 `npm run check` 성공(150개 통과, 실패 0개, 1개 생략 후 가상 터미널에서 별도 검증). `npm run bench:phase10`의 모든 p95 기준을 충족했다. 실제 macOS Keychain, 실제 GitHub 저장소, Node 22, 실제 대화 기록 검증은 남았다.
 - **미결 사항**:
   - 릴리스 직전 `superlucky84/daytrace` PUBLIC 전환+OIDC `--provenance` 재등록 vs PRIVATE 유지·`--provenance` 제외 확인.
 - **테스트 주의**: CLI를 띄우는 테스트는 `test/support/env.ts`의 `guarded()`를 쓴다. 임시 `HOME`만으로는 로그인 Keychain과 `launchd`가 격리되지 않는다.
-- **다음 단계**: Phase 10.4(보안·성능·정책 회귀 테스트 강화). 다중 클론 정책과 `host_policies`의 기본 회귀 테스트는 `test/branches-trace.test.ts`에 있으니 클론 7개 규모와 키 부재 상태를 더한다.
+- **다음 단계**: 전용 테스트 환경에서 [M-15~M-20](MANUAL_TEST_CHECKLIST.md)을 확인하고 릴리스 방식을 결정한다. 현재 소스는 비공개이며 게시 워크플로에 `--provenance`가 남아 있다.
 
 ## v0.1.1 npm 배포
 
@@ -467,30 +467,42 @@ Files:
 - `src/ai/commands.ts`, `src/capture.ts`, `src/cli.ts`, `src/collectors/agents/index.ts`, `src/collectors/git.ts`, `src/collectors/related.ts`, `src/core/args.ts`, `src/core/locate.ts`, `src/core/policy.ts`, `src/core/types.ts`, `src/index.ts`, `src/setup.ts`, `src/skills/guide.ts`, `src/skills/install.ts`, `src/store/db.ts`, `src/store/search.ts`, `src/store/turns.ts`, `src/sync/engine.ts` (modified)
 - `test/transcript-fts.test.ts`, `README.md`, `docs/DESIGN.md`, `docs/IMPLEMENT.md`, `docs/MANUAL_TEST_CHECKLIST.md` (modified)
 
-## Phase 10.4 — Test Hardening (암호화 보안 · 본문 FTS 성능 · 정책/장애 복원력): pending
+## Phase 10.4 — Test Hardening (암호화 보안 · 본문 FTS 성능 · 정책/장애 복원력): done
 
 Refs: RQ-10, RQ-15, RQ-20, RQ-21, RQ-22, RQ-23, RQ-24, DC-15, DC-16, DC-17, DC-18, M-16, M-17, M-20
 
 - **진입 조건**: Phase 10.1~10.3 완료 및 전체 자동 테스트 통과.
 - **구현 체크리스트**:
-  - [ ] **평문 유출 zero-tolerance 회귀 테스트**: 회사 호스트명·Jira URL·브랜치명·파일 경로·세션 ID·대화 본문이 포함된 합성 데이터 동기화 후 모의 원격 저장소 전체(트리 경로·blob 바이트·커밋 메시지)를 전수 스캔해 평문 문자열 0건 노출을 고정 검증한다.
-  - [ ] **암호화 변조·키 오류·중단 복원력 테스트**: IV 재사용 금지(동일 평문 재암호화 시 암호문 상이), AAD 경로 바꿔치기/authTag 1비트 변조 거부, 잘못된 복구 키, 동기화 중 프로세스 중단 후 Outbox 재시도 멱등성, `store.key` 권한 오류(`0644` 거부)를 검증한다.
-  - [ ] **본문 FTS 대규모 성능 벤치마크**: Workstream 400건+, 정제 대화 200세션(턴 20,000개+) 합성 DB에서 한글 조사·2글자·영문 식별자 본문 통합 `recall` p95 지연(<50ms), `branches`·`trace` 지연(<30ms), `compact` 재구축 안정성을 측정하고 결과를 `docs/evidence/phase10/RESULTS.md`에 기록한다.
-  - [ ] **정책 경계 회귀 테스트**: 다중 클론(예: `joongangscripts` 7개 체크아웃 시뮬레이션), `host_policies` 차단, 암호화 키 부재 상태에서 `capture`/`hook`/`sync`가 원격 PUT 0회·Outbox 안전 보류로 동작함을 고정한다.
+  - [x] **평문 유출 zero-tolerance 회귀 테스트**: 회사 호스트명·Jira URL·브랜치명·파일 경로·세션 ID·대화 본문이 포함된 합성 데이터 동기화 후 모의 원격 저장소 전체(트리 경로·blob 바이트·커밋 메시지)를 전수 스캔해 평문 문자열 0건 노출을 고정 검증한다.
+  - [x] **암호화 변조·키 오류·중단 복원력 테스트**: IV 재사용 금지(동일 평문 재암호화 시 암호문 상이), AAD 경로 바꿔치기/authTag 1비트 변조 거부, 잘못된 복구 키, 동기화 중 프로세스 중단 후 Outbox 재시도 멱등성, `store.key` 권한 오류(`0644` 거부)를 검증한다.
+  - [x] **본문 FTS 대규모 성능 벤치마크**: Workstream 400건+, 정제 대화 200세션(턴 20,000개+) 합성 DB에서 한글 조사·2글자·영문 식별자 본문 통합 `recall` p95 지연(<50ms), `branches`·`trace` 지연(<30ms), `compact` 재구축 안정성을 측정하고 결과를 `docs/evidence/phase10/RESULTS.md`에 기록한다.
+  - [x] **정책 경계 회귀 테스트**: 다중 클론(예: `joongangscripts` 7개 체크아웃 시뮬레이션), `host_policies` 차단, 암호화 키 부재 상태에서 `capture`/`hook`/`sync`가 원격 PUT 0회·Outbox 안전 보류로 동작함을 고정한다.
 - **기준 검증**: 전체 단위·경계·보안·성능 회귀 테스트 통과 및 Phase 10 벤치마크 기준 수치 충족.
 - **종료 기준**: 암호화·본문 검색·정책 보호 영역에 알려진 회귀나 미처리 경계 결함이 없다.
 
-## Phase 10.5 — Integration Test (멀티 머신 · 클라우드 암호화 종단 복원 및 배포 검증): pending
+- **검증 결과**: [Phase 10.4 검증 기록](evidence/phase10/RESULTS.md). 합성 대화 2만 턴에서 `recall` p95 최대 15.99ms, `branches` 10.59ms, `trace` 7.25ms. 변경 없는 30개 브랜치 Git 스캔은 별도 측정에서 중앙값 1.35초였다.
+
+Files:
+- `scripts/phase10-bench.mjs`, `docs/evidence/phase10/RESULTS.md` (new)
+- `package.json`, `src/ai/branches.ts`, `test/agents-collector.test.ts`, `test/branches-trace.test.ts`, `test/crypto-sync.test.ts`, `test/key.test.ts`, `test/support/guard.ts`, `docs/IMPLEMENT.md` (modified)
+
+## Phase 10.5 — Integration Test (멀티 머신 · 클라우드 암호화 종단 복원 및 배포 검증): done
 
 Refs: RQ-07, RQ-08, RQ-20, RQ-21, RQ-22, RQ-23, RQ-24, RQ-25, DC-15, DC-16, DC-17, DC-18, DC-19, M-15, M-16, M-17, M-18, M-19, M-20
 
 - **진입 조건**: Phase 10.4 종료 및 모든 Hardening 테스트 통과.
 - **구현 체크리스트**:
-  - [ ] 3환경 종단 통합 테스트(`test/phase10-integration.test.ts`):
+  - [x] 3환경 종단 통합 테스트(`test/phase10-integration.test.ts`):
     - 머신 A(로컬)에서 `key init` → 회사·개인 합성 저장소 작업(활성 브랜치·커밋·대화 본문 키워드·파일 수정) → 암호화 `capture` → 원격 저장소 평문 0건 확인.
     - 머신 B(새 로컬 기기)에서 복구 키 1줄로 `key unlock` → `sync --with-transcripts` → `recall`(대화 본문 스니펫 적중), `branches`(머신 A 작업 브랜치 표시), `trace <파일>`(수정 배경 대화 스니펫 표시) 검증.
     - 클라우드 VM C에서 `DAYTRACE_KEY` 환경변수만으로 `cloud-init` → 새 작업 및 암호화 `capture` → VM 삭제 → 머신 B에서 `sync` 후 복원·`show --transcript` 검증.
-  - [ ] `DC-19`에 따라 `package.json`/`package-lock.json` 버전을 `0.2.0`으로 준비하고, `npm pack` tarball 및 임시 로컬 레지스트리 기반 `npx -y @kimjinwoo/daytrace@0.2.0` 클린 설치·실행·스킬 설치를 종단 검증한다(릴리스 직전 소스 레포 공개 여부 및 `publish.yml` `--provenance`/OIDC 재등록 확인).
-  - [ ] [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)의 `M-15`~`M-20` 실환경 검증 절차를 최종 점검하고 인계 블록을 갱신한다.
+  - [x] `DC-19`에 따라 `package.json`/`package-lock.json` 버전을 `0.2.0`으로 준비하고, `npm pack` tarball 및 임시 로컬 레지스트리 기반 `npx -y @kimjinwoo/daytrace@0.2.0` 클린 설치·실행·스킬 설치를 종단 검증한다. 릴리스 직전의 공개 여부 결정과 OIDC 등록은 위 인계에 남겼다.
+  - [x] [수동 검증 체크리스트](MANUAL_TEST_CHECKLIST.md)의 `M-15`~`M-20` 실환경 검증 절차를 최종 점검하고 인계 블록을 갱신한다.
 - **기준 검증**: `npm run check` 전체 스위트(기존 Phase 1~9 + Phase 10.1~10.5) 통과 및 클린 설치 종단 검증 통과.
 - **종료 기준**: 모든 자동 통합 검증이 통과하고, 실제 macOS Keychain·GitHub Private Repo·클라우드 VM에서의 수동 검증(`M-15`~`M-20`) 착수 준비가 완료된다.
+
+- **검증 결과**: [Phase 10.5 검증 기록](evidence/phase10/RESULTS.md). 새 기기에서 본문 검색과 파일 이력을 확인하고 모의 VM 폐기 후 대화를 복원했다. tarball 설치, 임시 레지스트리에서 고정 버전 실행, 스킬 세 개 설치를 확인했다.
+
+Files:
+- `test/phase10-integration.test.ts`, `test/support/machines.ts` (new)
+- `package.json`, `package-lock.json`, `test/key.test.ts`, `test/npx.test.ts`, `docs/MANUAL_TEST_CHECKLIST.md`, `docs/evidence/phase10/RESULTS.md`, `docs/IMPLEMENT.md` (modified)

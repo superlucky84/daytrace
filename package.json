@@ -1,6 +1,6 @@
 {
   "name": "@kimjinwoo/daytrace",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "description": "Personal cross-repo working memory for developers and AI coding agents — track git activity, deleted branches, docs, and Claude/Codex/Antigravity sessions across machines.",
   "license": "MIT",
   "publishConfig": {
@@ -33,6 +33,7 @@
     "test": "npm run build && tsc -p tsconfig.test.json && node --test \"dist-test/test/**/*.test.js\"",
     "check": "npm run typecheck && npm run build && npm test",
     "bench:phase6": "npm run build && node scripts/phase6-bench.mjs",
+    "bench:phase10": "npm run build && node scripts/phase10-bench.mjs",
     "prepublishOnly": "npm run check"
   },
   "keywords": [

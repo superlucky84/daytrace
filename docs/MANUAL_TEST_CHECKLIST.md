@@ -1,7 +1,7 @@
 # daytrace — 수동 검증 체크리스트
 
 - 상태: v0.1.0~v0.1.6 실사용 중단 후 **Phase 10(v0.2.0) 수동 검증 항목(`M-15`~`M-20`) 추가** (실환경 검증 대기)
-- 갱신일: 2026-12-23
+- 갱신일: 2026-12-25
 - 기준 문서: [요구사항 문서](REQUIREMENTS.md), [설계 문서](DESIGN.md), [구현 계획](IMPLEMENT.md)
 
 ## 1. 사용 방법
@@ -168,40 +168,45 @@
 
 ## 6. Phase 10 — 단일 저장소 E2E 전체 암호화 및 체감 핵심 개선 (v0.2.0)
 
+아래 항목은 실환경 검증 대기 중이다. 게시 전에는 검증한 tarball을 별도 디렉터리에 설치해 해당 실행 파일을 사용한다. 게시 후에는 `npx -y @kimjinwoo/daytrace@0.2.0`으로도 확인한다. 아래 `daytrace`는 이 버전의 실행 파일이다. 먼저 `daytrace --version`과 `gh auth status`를 확인한다.
+
+테스트 전용 OS 계정과 빈 비공개 저장소, 합성 프로젝트만 사용한다. `STORE`는 실제 검증용 `OWNER/REPO`, `ROOT`는 합성 프로젝트가 들어 있는 상위 폴더다. `DAYTRACE_HOME`만 바꾸면 macOS 로그인 키체인과 에이전트 로그, 훅, 예약 작업은 여전히 공유된다. 증거에는 키나 대화 원문을 넣지 않는다.
+
 ### M-15. macOS Keychain 자동 암·복호화 및 1줄 복구 키 멀티 머신 복원 (`RQ-20`, `RQ-21`, `DC-15`, `DC-16`, `DC-19`)
-- **사전 조건**: 새 비공개 GitHub 저장소(`<user>/daytrace-store`) 및 macOS 로컬 머신(추가로 별도 `DAYTRACE_HOME` 또는 타 머신/클라우드 VM 1개).
-- **절차**:
-  1. `daytrace key init`으로 키를 생성하고 출력된 1줄 복구 키를 안전한 비밀번호 관리자에 복사한다.
-  2. `daytrace setup` 후 `capture`와 `launchd` 예약 수집(또는 Claude Code 훅 수집)이 비밀번호 재입력 없이 자동 성공하는지 확인한다.
-  3. 다른 기기(또는 새 `DAYTRACE_HOME`)에서 `daytrace key unlock`(클라우드는 `DAYTRACE_KEY` 환경변수) 후 `daytrace sync --with-transcripts`를 실행해 복원한다.
-  4. 잘못된 복구 키로 `daytrace key verify` / `daytrace sync`를 시도한다.
-- **합격 기준**: macOS 로컬에서는 Keychain 자동 조회로 무입력 동작하고, 복구 키 1줄로 타 환경 복원이 완료된다. 잘못된 키는 `key_mismatch`로 즉시 거부되며, `doctor --json`·`config.json`·로그 어디에도 키 원문이 남지 않는다.
+
+1. A에서 `DAYTRACE_KEY`가 없는 상태로 `daytrace key init --store "$STORE"`를 실행한다. 출력된 복구 키 한 줄은 비밀번호 관리자에 저장한다.
+2. A에서 `daytrace setup --store "$STORE" --personal "$ROOT"`를 실행한다. M-17의 대화를 만든 뒤 예약 수집 또는 훅 실행을 기다린다. `daytrace doctor --json`에서 `key_source=keychain`, 최근 수집 성공과 Outbox 0건을 확인한다.
+3. 별도의 기기 B에서 `daytrace key unlock --store "$STORE"`의 숨김 입력에 복구 키 한 줄을 넣는다. 빈 테스트 폴더에서 `daytrace init --store "$STORE" --root "$ROOT"`, `daytrace sync --with-transcripts`를 실행한다. 최근 30일 대화로 M-17~19를 확인한다.
+4. VM C에는 복구 키를 비밀 환경변수 `DAYTRACE_KEY`로만 주입한다. `daytrace cloud-init --store "$STORE" --root "$ROOT"` 후 새 세션에서 작업한다. `daytrace capture --json`의 `sync.outbox`가 0이고 `doctor --json`의 키 출처가 `env`인지 확인한다. 세션 ID를 기록하고 테스트 VM을 폐기한 뒤 B에서 `daytrace sync`, `daytrace show "$SESSION_ID" --transcript`로 복원한다.
+5. 격리된 테스트 환경에서 형식은 유효하지만 다른 복구 키를 비밀 환경변수로 주입한다. `daytrace key verify --store "$STORE"`와 같은 저장소에 설정된 `daytrace sync`가 `key_mismatch`로 중단되고 원격 HEAD가 그대로인지 확인한다. 정상 키를 덮어쓰지 않는다.
+
+키 재입력 없이 자동 수집되고 B에서 A와 C의 기록이 복원되어야 한다. `doctor --json`, `config.json`, 로그에는 복구 키가 없어야 한다.
 
 ### M-16. 원격 저장소 평문 미노출 및 키 미설정 차단 검증 (`RQ-20`, `DC-15`)
 - **사전 조건**: 사내 호스트명·가짜 Jira 키·브랜치명·파일 경로·특정 대화 키워드가 포함된 테스트 저장소에서 암호화 `capture`를 완료한 상태.
 - **절차**:
   1. GitHub 웹 UI(또는 `gh api`)로 `<user>/daytrace-store`의 파일 목록, 커밋 메시지, 각 `.enc` 파일 원문을 직접 확인한다.
-  2. 암호화 키를 제거한 별도 환경에서 `daytrace capture`를 실행해 원격 업로드를 시도한다.
+  2. 키가 처음부터 없는 별도 환경에서 `daytrace init --store "$STORE" --root "$ROOT"`로 합성 프로젝트를 등록한다. 새 커밋을 만들고 `daytrace capture`, `daytrace sync`를 실행한다. 전후 원격 HEAD와 `daytrace doctor --json`의 Outbox를 비교한다. 정상 키로 복구한 후 재동기화해 보류분이 한 번만 올라가는지 확인한다.
 - **합격 기준**:
-  - 원격 저장소 루트에 `store.json` 외에는 `.enc` 파일만 존재하며, 파일 경로·커밋 메시지(`Sync`)·파일 내용 어디에서도 저장소명·브랜치명·파일명·세션 ID·대화 본문이 평문으로 보이지 않는다.
+  - 원격 저장소 전체 트리에서 `store.json` 외에는 `.enc` 파일만 존재하며, 파일 경로·커밋 메시지(`Sync`)·파일 내용 어디에서도 저장소명·브랜치명·파일명·세션 ID·대화 본문이 평문으로 보이지 않는다.
   - 키가 없는 상태에서는 원격 커밋이 0건이며 로컬 Outbox에 안전 보류되고 `encryption_key_missing` 경고가 출력된다.
 
 ### M-17. 대화 본문 FTS5 통합 검색 및 스니펫 반환 (`RQ-22`, `DC-17`)
 - **사전 조건**: `ai_provider`를 설정하지 않은 상태에서, 세션 첫 요청이나 커밋 제목에는 없고 **대화 중간 턴에만 등장하는 키워드**(예: `real-deploy-guard`, 한글 조사 변형 포함)로 작업한 세션이 수집된 상태.
-- **절차**: `daytrace recall "real-deploy-guard"` 및 한글 조사 포함 질의를 실행한다.
+- **절차**: `daytrace recall "real-deploy-guard"` 및 본문의 “재시도”를 찾는 `daytrace recall "재시도는"`을 실행한다. B에서도 네트워크 없이 `--fast`로 반복한다.
 - **합격 기준**: AI 설정 없이도 해당 Workstream이 상위 결과로 반환되며, 키워드가 포함된 대화 스니펫(앞뒤 문맥)과 함께 실제 수정된 파일·최근 커밋·브랜치 상태가 출력된다.
 
 ### M-18. 작업 브랜치 한눈에 보기(`branches`) 메모장 대체 확인 (`RQ-23`, `DC-18`)
 - **사전 조건**: 2개 이상 저장소에 활성 브랜치(미커밋 변경 포함)와 최근 머지·삭제된 브랜치가 존재하는 상태.
 - **절차**: `daytrace branches`, `daytrace branches <키워드>`, `daytrace branches --all --json`을 실행한다.
-- **합격 기준**: 최근 작업한 저장소·브랜치명·상태(`active`/`merged_deleted`/`deleted_unmerged`)·dirty 여부·마지막 커밋 또는 요약이 최신순으로 1초 이내 출력되고, 키워드 필터가 정확히 동작한다.
+- **합격 기준**: 최근 작업한 저장소·브랜치명·상태(`active`/`merged_deleted`/`deleted_unmerged`)·dirty 여부·마지막 커밋 또는 요약이 최신순으로 1초 이내 출력되고, 키워드 필터가 정확히 동작한다. B에 체크아웃이 없는 브랜치는 `dirty: null`이어야 한다.
 
 ### M-19. 파일 기준 역추적(`trace`) 실용성 확인 (`RQ-23`, `DC-18`)
 - **사전 조건**: 특정 소스 파일을 에이전트와 함께 수정하고 커밋한 이력이 수집된 상태.
-- **절차**: 해당 저장소에서 `daytrace trace <상대파일경로>`를 실행한다.
-- **합격 기준**: 해당 파일을 변경·참조한 과거 세션의 대화 스니펫, 브랜치, 커밋 제목이 최신순으로 출력되어 변경 이유를 즉시 파악할 수 있다.
+- **절차**: A에서 `daytrace trace src/retry.ts`를 실제 수정한 상대 경로로 실행한다. B에서는 같은 경로와 `--repo OWNER/REPO`로 조회한다.
+- **합격 기준**: 해당 파일을 변경·참조한 과거 세션의 대화 스니펫, 브랜치, 커밋 제목이 최신순으로 출력되어 변경 이유를 즉시 파악할 수 있다. B에 로컬 클론이 없어도 복원된 세션의 `notes`와 `changed`가 맞는지 확인한다. Git 커밋 이력은 A에서 확인한다.
 
 ### M-20. 다중 클론 및 remote host 기반 정책 fail-closed 확인 (`RQ-24`, `DC-18`)
 - **사전 조건**: 동일한 원격 저장소를 로컬 두 경로(`~/project/clone-a`, `~/project/clone-b`)에 클론하고, 하나를 `local-only`로 지정하거나 `host_policies`에 해당 호스트를 `local-only`로 설정한 상태.
-- **절차**: 두 클론을 순서대로 반복 스캔(`daytrace scan`)한 뒤 `daytrace sync`를 실행하고 정책과 원격 업로드 대상을 확인한다.
+- **절차**: 최초 동기화 전에 정책을 적용한다. 각 클론을 `daytrace scan --root DIR`로 A→B, B→A 순서로 스캔하고 `daytrace sync`를 실행한다. 원격 파일은 암호화되므로 새 기기에서 복원해 금지한 고유 키워드가 없고 허용한 대조 프로젝트의 키워드는 있는지 검사한다. 폴더 규칙과 호스트 규칙은 각각 새로운 테스트 데이터로 확인한다.
 - **합격 기준**: 스캔 순서와 무관하게 해당 `repo_id`는 항상 `local-only`로 유지되며(더 완화된 `full`로 덮어써지지 않음), 원격에 업로드되지 않는다. 한 클론에만 있는 브랜치가 `daytrace branches`에서 `active`로 남는다. `host_policies` 키를 `https://호스트`로 잘못 쓰면 `invalid_config`로 멈춘다.

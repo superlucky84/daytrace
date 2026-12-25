@@ -67,7 +67,8 @@ it('bootstraps three version-pinned skills from a clean npx cache without a glob
         timeout: 30000,
       })
     ).stdout.trim();
-  assert.equal(await run('@kimjinwoo/daytrace', '--version'), version);
+  const pinned = pkg.name + '@' + version;
+  assert.equal(await run(pinned, '--version'), version);
   assert.ok(downloads > 0);
   assert.match(await run('@kimjinwoo/daytrace', '--help'), /bootstrap/);
   const guide = JSON.parse(await run('@kimjinwoo/daytrace', 'agents', 'help', '--json'));
@@ -77,7 +78,7 @@ it('bootstraps three version-pinned skills from a clean npx cache without a glob
   assert.equal(fs.existsSync(path.join(home, '.local/share/daytrace')), false);
   const result = JSON.parse(
     await run(
-      '@kimjinwoo/daytrace',
+      pinned,
       'bootstrap',
       '--offline',
       '--store',
@@ -94,5 +95,5 @@ it('bootstraps three version-pinned skills from a clean npx cache without a glob
       body.includes('npx -y @kimjinwoo/daytrace@' + version + ' capture --maintenance --json'),
     );
   }
-  assert.ok(JSON.parse(await run('@kimjinwoo/daytrace@' + version, 'recent', '--fast', '--json')).ok);
+  assert.ok(JSON.parse(await run(pinned, 'recent', '--fast', '--json')).ok);
 });
